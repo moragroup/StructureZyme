@@ -27,6 +27,11 @@ cfg = load_config("run.yml")   # -> RunConfig
 | `input_csv` | `""` | Path to the input data file (`.csv` or pandas `.pkl`/`.pickle`) that seeds the run. Required at run time. See [Input data](#input-data-pathsinput_csv) below. |
 | `squidly_weights_dir` | `null` | Directory holding Squidly model weights. Optional; when unset, Squidly uses its packaged default. |
 | `placer_env_path` | `/mnt/labs/data/mora/software/PLACER/env` | Path to the PLACER conda environment (only used when the `placer` step is enabled). |
+| `chai_downloads_dir` | `null` | Directory holding shared Chai inference assets. When set and existing, the `chai` step exports it as `CHAI_DOWNLOADS_DIR` before importing `chai_lab`. |
+
+`${USER}` / `$USER` and `~` in path values are expanded when the config is
+loaded or host defaults are applied (`USER` falls back to the OS user name,
+so a literal `${USER}` never survives).
 
 `output_root`, `boltz_cache_dir`, and `input_csv` are checked by
 `RunConfig.validate_paths()` at the run boundary (inside `Runner`), which raises
@@ -149,10 +154,10 @@ is simply ignored by that step (but preserved in the written config).
 
 ```yaml
 paths:
-  output_root: /mnt/labs/data/mora/structurezyme_runs
-  boltz_cache_dir: /mnt/labs/data/mora/boltz_cache
+  output_root: /netscratch/${USER}/structurezyme_runs
+  boltz_cache_dir: /mnt/labs/data/mora/models/boltz/2.2.1
 runtime:
-  num_threads: 4
+  num_threads: 1
 steps:
   vina: {enabled: false}
 ```
@@ -161,10 +166,10 @@ steps:
 
 ```yaml
 paths:
-  output_root: /mnt/labs/data/mora/structurezyme_runs
-  boltz_cache_dir: /mnt/labs/data/mora/boltz_cache
+  output_root: /netscratch/${USER}/structurezyme_runs
+  boltz_cache_dir: /mnt/labs/data/mora/models/boltz/2.2.1
 runtime:
-  num_threads: 8
+  num_threads: 1
 steps:
   vina:
     enabled: true
@@ -180,8 +185,8 @@ esterase-style geometric criteria:
 
 ```yaml
 paths:
-  output_root: /mnt/labs/data/mora/structurezyme_runs
-  boltz_cache_dir: /mnt/labs/data/mora/boltz_cache
+  output_root: /netscratch/${USER}/structurezyme_runs
+  boltz_cache_dir: /mnt/labs/data/mora/models/boltz/2.2.1
 steps:
   geometric_filter:
     enabled: true
@@ -192,11 +197,11 @@ steps:
 
 ```yaml
 paths:
-  output_root: /mnt/labs/data/mora/structurezyme_runs
-  boltz_cache_dir: /mnt/labs/data/mora/boltz_cache
+  output_root: /netscratch/${USER}/structurezyme_runs
+  boltz_cache_dir: /mnt/labs/data/mora/models/boltz/2.2.1
   placer_env_path: /mnt/labs/data/mora/software/PLACER/env
 runtime:
-  num_threads: 8
+  num_threads: 1
 steps:
   fastrelax:
     enabled: true

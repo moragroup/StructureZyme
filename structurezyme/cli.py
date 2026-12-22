@@ -1,6 +1,9 @@
 # structurezyme/cli.py
 import argparse
+import getpass
+import os
 import sys
+import tempfile
 from importlib import resources
 from pathlib import Path
 
@@ -62,24 +65,63 @@ def cmd_status(args) -> int:
     return 0
 
 
-def render_sbatch(config_path, host, job_name, partition, gpus, time_limit) -> str:
-    """Render the Slurm submission script for a run."""
+DEFAULT_GPU_TYPE = "rtx6000"
+DEFAULT_ENV_PATH = "/mnt/labs/data/mora/software/structurezyme-0.1.0/env"
+
+
+def _default_env_path() -> str:
+    return os.environ.get("STRUCTUREZYME_ENV", DEFAULT_ENV_PATH)
+
+
+def _has_scratch() -> bool:
+    return Path("/scratch").is_dir()
+
+
+def _current_user() -> str:
+    return os.environ.get("USER") or getpass.getuser()
+
+
+def _scratch_tmp_dir() -> str:
+    tmp = os.environ.get("TMPDIR")
+    if tmp:
+        return tmp
+    if _has_scratch():
+        return f"/scratch/{_current_user()}/tmp"
+    return tempfile.gettempdir()
+
+
+def render_sbatch(config_path, host, job_name, partition, gpus, time_limit,
+                  gpu_type=DEFAULT_GPU_TYPE, env_path=None) -> str:
+    """Render the Slurm submission script for a run.
+
+    ``gpu_type`` non-empty renders ``--gres=gpu:<gpu_type>:<gpus>`` (AITHYRA's
+    gpu/spot partitions reject a bare ``--gres=gpu:<N>``); an explicit empty
+    string renders the bare form for external clusters that want it.
+    """
+    if gpu_type:
+        gres_line = f"#SBATCH --gres=gpu:{gpu_type}:{gpus}"
+    else:
+        gres_line = f"#SBATCH --gres=gpu:{gpus}"
     tmpl = resources.files("structurezyme.templates").joinpath(
         "slurm.sbatch.j2").read_text()
-    return tmpl.format(job_name=job_name, partition=partition, gpus=gpus,
-                       time_limit=time_limit, config_path=config_path, host=host)
+    return tmpl.format(job_name=job_name, partition=partition,
+                       gres_line=gres_line, gpus=gpus,
+                       time_limit=time_limit, config_path=config_path, host=host,
+                       env_path=env_path or _default_env_path())
 
 
 def cmd_submit(args) -> int:
     script = render_sbatch(args.config, args.host or "default", args.job_name,
-                           args.partition, args.gpus, args.time)
+                           args.partition, args.gpus, args.time,
+                           gpu_type=args.gpu_type, env_path=args.env_path)
     if args.dry_run:
         print(script)
         return 0
-    import os
     import subprocess
-    import tempfile
-    with tempfile.NamedTemporaryFile("w", suffix=".sbatch", delete=False) as fh:
+    tmp_base = _scratch_tmp_dir()
+    Path(tmp_base).mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", suffix=".sbatch", delete=False,
+                                     dir=tmp_base) as fh:
         fh.write(script)
         path = fh.name
     try:
@@ -125,6 +167,15 @@ def build_parser() -> argparse.ArgumentParser:
     psub.add_argument("--job-name", default="structurezyme")
     psub.add_argument("--partition", default="gpu")
     psub.add_argument("--gpus", type=int, default=1)
+    psub.add_argument("--gpu-type", default=DEFAULT_GPU_TYPE,
+                      help="GPU model for --gres (AITHYRA gpu/spot partitions "
+                           "require an explicit type, e.g. rtx6000). Pass an "
+                           "empty string for a bare --gres=gpu:N on external "
+                           "clusters.")
+    psub.add_argument("--env-path", default=_default_env_path(),
+                      help="Python env baked into the rendered script as the "
+                           "STRUCTUREZYME_ENV default (falls back to the "
+                           "$STRUCTUREZYME_ENV variable).")
     psub.add_argument("--time", default="24:00:00")
     psub.add_argument("--dry-run", action="store_true")
     psub.set_defaults(func=cmd_submit)

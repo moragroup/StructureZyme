@@ -28,6 +28,34 @@ upstream is fixed.
   fixes land upstream (a `mk_prepare_ligand.py`-on-PATH option and the 6-arg
   `run_boltz_affinity` signature).
 
+### `chai_lab==0.6.1` + `rdkit>=2024.09` silently drops ligands, and `CHAI_DOWNLOADS_DIR` is import-time state
+
+- **Upstream repo**: <https://github.com/chaidiscovery/chai-lab>
+- **Affected version**: `chai_lab==0.6.1` (with `rdkit>=2024.09`, e.g. the shared
+  env's `rdkit==2026.09.3`).
+- **Bugs**:
+  1. `chai_lab/data/sources/rdkit.py :: RefConformerGenerator.generate` sets
+     `ETKDGv3().useChirality` and `ETKDGv3().maxAttempts`, attributes that were
+     removed/renamed in rdkit >= 2024.09 (`enforceChirality` / `maxIterations`).
+     The resulting `AttributeError: Cannot set unknown attribute 'useChirality'`
+     is swallowed by chai's tokenizer, which **silently drops every ligand
+     chain** — co-folded structures lose their substrate instead of failing.
+  2. `chai_lab.utils.paths` and `chai_lab.data.dataset.embeddings.esm` resolve
+     `CHAI_DOWNLOADS_DIR` **once at import time**. `import enzymetk` (e.g. the
+     squidly step) imports `chai_lab` before `run_chai` runs, binding
+     `downloads_path` to `<site-packages>/downloads` instead of
+     `paths.chai_downloads_dir`.
+- **Workaround**: `structurezyme/utils/chai_compat.py :: configure_chai_runtime`
+  exports `CHAI_DOWNLOADS_DIR` (and rebinds the already-imported chai_lab
+  modules in place), and monkeypatches `RefConformerGenerator.generate` with a
+  version-portable equivalent. `Runner.__init__` and `run_chai` call it before
+  any `enzymetk`/`chai_lab` import. The sbatch scripts also export
+  `DISABLE_PANDERA_IMPORT_WARNING=True` to keep chai_lab's Pandera
+  `FutureWarning` out of job `.err` logs. Regression tests:
+  `tests/test_chai_compat.py`.
+- **Workaround removed**: drop the shim once a newer `chai_lab` sets the
+  ETKDGv3 attributes conditionally and resolves `downloads_path` lazily.
+
 ## Resolved
 
 ### Squidly CLI dropped `--mean-prob` / `--mean-var` before subprocess (resolved 2026-08)
@@ -64,6 +92,38 @@ upstream is fixed.
   release.
 
 ## Environment notes (not upstream bugs, but easy to trip over)
+
+### OpenMM must stay at the conda-provided 8.3.1 (pip downgrades break pdbfixer)
+
+`environment.yml` pins `openmm==8.3.1` from conda. conda's OpenMM ships no
+PyPI dist-info, so without the pin pip — resolving docko's
+`OpenMM>=8.0.0` requirement — reinstalls the older PyPI OpenMM 8.1.1, whose
+`Modeller` lacks `_loadStandardHydrogenDefinitions`; pdbfixer 1.12.0 then
+crashes during Vina receptor preparation. The conda pin plus
+`openmm>=8.2` in `setup.py`'s `install_requires` tell pip the
+conda-provided 8.3.1 already satisfies the requirement, so it is left in
+place. If you build your own env and see pdbfixer
+`AttributeError: Modeller ... has no attribute
+'_loadStandardHydrogenDefinitions'`, your OpenMM was downgraded — reinstall
+`openmm==8.3.1` from conda-forge.
+
+### AITHYRA Slurm rejects a bare `--gres=gpu:N`
+
+The `gpu` and `spot` partitions require the GPU model to be named explicitly,
+e.g. `--gres=gpu:rtx6000:1`; a bare `--gres=gpu:1` is rejected at submission.
+All repo sbatch scripts and `structurezyme submit` default to
+`--gpu-type rtx6000` (pass `--gpu-type ""` only on clusters that want the bare
+form). Related: cluster policy forbids writing temp data to node-local `/tmp`
+— the sbatch scripts and the rendered submit template set a job-scoped
+scratch `TMPDIR` (`/scratch/$USER/tmp/$SLURM_JOB_ID`) with a cleanup trap.
+
+### `chai_lab==0.6.1` declares `torch<2.7` in wheel metadata
+
+`chai_lab==0.6.1` caps `torch<2.7,>=2.3.1` in its PyPI metadata, which pip's
+single-pass solver rejects alongside `torch==2.11.0+cu128` (required for
+Blackwell `sm_120` GPUs on AITHYRA). `environment.yml` therefore lists all of
+`chai_lab`'s runtime dependencies directly, and `chai_lab==0.6.1` itself is
+installed right after `conda env create` with `pip install --no-deps chai_lab==0.6.1`.
 
 ### PyTorch must match the GPU architecture (CUDA 12.8 for Blackwell)
 
@@ -105,8 +165,12 @@ python -m squidly.download_models_hf
 ```
 
 This pulls the HuggingFace repo `WillRieger/Squidly` into
-`<site-packages>/squidly/models`. See `docs/getting_started.md` for the full
-first-run asset checklist (ESM2 base model, Chai assets, Boltz cache).
+`<site-packages>/squidly/models`. On the AITHYRA cluster you can skip this:
+the shared lab weights live at
+`/mnt/labs/data/mora/models/squidly/0.1.0/models` and are wired in
+automatically via the `default` host profile (`paths.squidly_weights_dir`).
+See `docs/getting_started.md` for the full first-run asset checklist (ESM2
+base model, Chai assets, Boltz cache).
 
 ### The `vina` command-line binary is separate from the `vina` Python package
 

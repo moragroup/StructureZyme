@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=sz_multirow
 #SBATCH --partition=gpu
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:rtx6000:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 #SBATCH --time=24:00:00
@@ -20,12 +20,36 @@
 # Prereqs are identical to run_allmodules.sbatch (see tools/gpu_run/CHECKLIST.md).
 set -euo pipefail
 
-STRUCTUREZYME_ENV="${STRUCTUREZYME_ENV:-/mnt/labs/data/mora/envs/structurezyme}"
-source "$(conda info --base)/etc/profile.d/conda.sh"
-conda activate "$STRUCTUREZYME_ENV"
+export TMPDIR="/scratch/${USER}/tmp/${SLURM_JOB_ID}"
+export TEMP="${TMPDIR}"
+export TMP="${TMPDIR}"
+export APPTAINER_TMPDIR="${TMPDIR}"
+export SINGULARITY_TMPDIR="${TMPDIR}"
+mkdir -p "${TMPDIR}"
+trap 'rm -rf "${TMPDIR}"' EXIT
 
-if [ -n "${SLURM_SUBMIT_DIR:-}" ]; then
-    REPO_ROOT="$SLURM_SUBMIT_DIR"
+export HF_HOME="${HF_HOME:-/scratch/${USER}/.cache/huggingface}"
+export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/.cache/torch}"
+mkdir -p "${HF_HOME}" "${TORCH_HOME}"
+
+STRUCTUREZYME_ENV="${STRUCTUREZYME_ENV:-/mnt/labs/data/mora/software/structurezyme-0.1.0/env}"
+unset VIRTUAL_ENV PYTHONHOME PYTHONPATH
+if command -v conda >/dev/null 2>&1; then
+    source "$(conda info --base)/etc/profile.d/conda.sh"
+    conda activate "$STRUCTUREZYME_ENV"
+elif [ -f "/mnt/nfs/vol8t/software/software/miniforge/25.9.1/etc/profile.d/conda.sh" ]; then
+    source "/mnt/nfs/vol8t/software/software/miniforge/25.9.1/etc/profile.d/conda.sh"
+    conda activate "$STRUCTUREZYME_ENV"
+fi
+export PATH="${STRUCTUREZYME_ENV}/bin:${PATH}"
+
+if [ -n "${STRUCTUREZYME_REPO:-}" ] && [ -f "${STRUCTUREZYME_REPO}/structurezyme/__init__.py" ]; then
+    REPO_ROOT="${STRUCTUREZYME_REPO}"
+elif [ -n "${SLURM_SUBMIT_DIR:-}" ] && [ -f "${SLURM_SUBMIT_DIR}/structurezyme/__init__.py" ]; then
+    REPO_ROOT="${SLURM_SUBMIT_DIR}"
+elif [ -n "${SLURM_JOB_ID:-}" ] && command -v scontrol >/dev/null 2>&1; then
+    _SCRIPT_PATH="$(scontrol show job "${SLURM_JOB_ID}" | sed -n 's/.*Command=\([^ ]*\).*/\1/p' | head -n1)"
+    REPO_ROOT="$(cd "$(dirname "${_SCRIPT_PATH}")/../.." && pwd)"
 else
     REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 fi
@@ -43,7 +67,7 @@ python tools/gpu_run/make_input_multirow.py --output tools/gpu_run/input_multiro
 structurezyme run --config tools/gpu_run/run_multirow.yml --host default
 
 # Locate the run dir and print the manifest for verification.
-RUN_DIR="/mnt/labs/data/mora/structurezyme_runs/lherrmann/gpu-multirow-01"
+RUN_DIR="/netscratch/${USER}/structurezyme_runs/lherrmann/gpu-multirow-01"
 echo "---- MANIFEST ----"
 structurezyme status --run-dir "$RUN_DIR" || true
 echo "---- CHECKPOINTS ----"

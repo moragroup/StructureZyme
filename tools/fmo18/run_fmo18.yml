@@ -13,7 +13,7 @@
 # from the `default` host profile at run time via `run --host default`.
 paths:
   # Override the default host output_root so this run lands under
-  # /mnt/labs/data/mora/Luca/ instead of /mnt/labs/data/mora/structurezyme_runs/.
+  # /mnt/labs/data/mora/Luca/ instead of /scratch/${USER}/structurezyme_runs/.
   # Run dir is computed as {output_root}/{runtime.user}/{runtime.run_id}, so
   # output_root=/mnt/labs/data/mora + user=Luca + run_id=fmo-fad-01 gives
   # /mnt/labs/data/mora/Luca/fmo-fad-01.

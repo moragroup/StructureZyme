@@ -25,15 +25,25 @@ resumable runner. A backward-compatible programmatic API is also provided.
 
 ## Installation
 
+On the AITHYRA cluster, use the shared lab install (no local build needed):
+
+```bash
+conda activate /mnt/labs/data/mora/software/structurezyme-0.1.0/env
+```
+
+Building your own environment from source:
+
 ```bash
 conda env create -f environment.yml
 conda activate structurezyme
+pip install --no-deps chai_lab==0.6.1
 pip install -e .
 ```
 
 > **Catalytic-residue prediction requires the `squidly` CLI** (installed via
-> `environment.yml`). The model weights are downloaded from HuggingFace on first setup.
-> ESM2 inference requires a GPU.
+> `environment.yml`). Shared Squidly weights live at
+> `/mnt/labs/data/mora/models/squidly/0.1.0/models` (filled automatically by
+> the `default` host profile). ESM2 inference requires a GPU.
 
 For full installation instructions and troubleshooting, see
 [docs/getting_started.md](docs/getting_started.md).
@@ -45,9 +55,11 @@ For full installation instructions and troubleshooting, see
 ```bash
 # 1. Generate a config template
 structurezyme init --output run.yml
-# 2. Edit run.yml (set output_root, boltz_cache_dir, enable/disable steps)
+# 2. Edit run.yml (enable/disable steps; shared paths — Boltz cache, Squidly/
+#    Chai weights, PLACER env, and the /netscratch/${USER}/structurezyme_runs
+#    output root — are filled automatically by the `default` host profile)
 # 3. Run the pipeline
-structurezyme run --config run.yml
+structurezyme run --config run.yml --host default
 # 4. Inspect progress / resume after a crash
 structurezyme status --run-dir /path/to/output_root/<user>/<run_id>
 structurezyme resume --run-dir /path/to/output_root/<user>/<run_id>
@@ -62,7 +74,7 @@ structurezyme resume --run-dir /path/to/output_root/<user>/<run_id>
 | `structurezyme resume --run-dir DIR` | Resume an interrupted run from its checkpoints. |
 | `structurezyme step NAME --run-dir DIR [--continue]` | Re-run a single step. With `--continue`, also run downstream steps whose inputs changed. |
 | `structurezyme status --run-dir DIR` | Show per-step status and wall time. |
-| `structurezyme submit --config run.yml [--host --job-name --partition --gpus --time --dry-run]` | Render/submit a Slurm job (`--dry-run` prints the script). |
+| `structurezyme submit --config run.yml [--host --job-name --partition --gpus --gpu-type --env-path --time --dry-run]` | Render/submit a Slurm job (`--dry-run` prints the script). Defaults to `--gpu-type rtx6000` — the AITHYRA `gpu`/`spot` partitions reject a bare `--gres=gpu:N`. |
 
 Structure-prediction steps (Chai/Boltz) emit **mmCIF (`.cif`)** files; PDB files are only
 produced by the downstream prepare/clean step consumed by the geometric filters.

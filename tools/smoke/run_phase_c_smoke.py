@@ -80,7 +80,9 @@ def main():
     # Vina toolchain (installed in structurezyme env earlier in this session):
     #   - obabel               : pre-existing
     #   - mk_prepare_ligand.py : pip install meeko
-    #   - vina CLI v1.2.5      : static binary in envs/structurezyme/bin/vina
+    #   - vina CLI v1.2.5      : static binary in <env>/bin/vina
+    #                           (e.g. /mnt/labs/data/mora/software/
+    #                            structurezyme-0.1.0/env/bin/vina)
     #   - vina Python lib      : pip install vina
     # docko/helpers.py patched to invoke mk_prepare_ligand.py directly
     # instead of `conda run -n vina ...`.

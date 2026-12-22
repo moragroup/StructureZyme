@@ -41,12 +41,17 @@ Read a YAML file and construct a `RunConfig`.
 |-------|------|---------|
 | `output_root` | `str` | `""` |
 | `boltz_cache_dir` | `str` | `""` |
+| `input_csv` | `str` | `""` |
 | `squidly_weights_dir` | `str \| None` | `None` |
 | `placer_env_path` | `str` | `"/mnt/labs/data/mora/software/PLACER/env"` |
+| `chai_downloads_dir` | `str \| None` | `None` |
 
 `output_root` and `boltz_cache_dir` may be left empty at construction so a host
 profile (see `hosts.apply_host_defaults`) can fill them; `validate_paths()`
-enforces them at the run boundary.
+enforces them at the run boundary. Path values may contain `${USER}`/`$USER`
+and `~`; both `load_config` and `apply_host_defaults` expand them (with a
+`getpass.getuser()` fallback when `USER` is unset), so a literal `${USER}`
+never survives into a resolved path.
 
 ### `RuntimeConfig`
 
@@ -169,16 +174,20 @@ returning its exit code.
 | `resume` | `--run-dir` (required) | Reload the config saved in the run dir and continue the run. |
 | `step` | `name` (positional), `--run-dir` (required), `--continue` | Force-run the named step. Default stops after it (`stop_after=name`); `--continue` also runs downstream steps, recomputing those whose inputs changed. |
 | `status` | `--run-dir` (required) | Print each step's status and wall time from the manifest. Returns `1` if no manifest exists. |
-| `submit` | `--config` (required), `--host`, `--job-name`, `--partition`, `--gpus`, `--time`, `--dry-run` | Render a Slurm `sbatch` script and submit it (`--dry-run` prints it instead). |
+| `submit` | `--config` (required), `--host`, `--job-name`, `--partition`, `--gpus`, `--gpu-type` (default `rtx6000`), `--env-path` (default `$STRUCTUREZYME_ENV` or `/mnt/labs/data/mora/software/structurezyme-0.1.0/env`), `--time`, `--dry-run` | Render a Slurm `sbatch` script and submit it (`--dry-run` prints it instead). A non-empty `--gpu-type` renders `--gres=gpu:<gpu-type>:<N>`; `--gpu-type ""` renders the bare `--gres=gpu:<N>` for external clusters. |
 
 ### `render_sbatch`
 
 ```python
-def render_sbatch(config_path, host, job_name, partition, gpus, time_limit) -> str
+def render_sbatch(config_path, host, job_name, partition, gpus, time_limit,
+                  gpu_type="rtx6000", env_path=None) -> str
 ```
 
 Render the Slurm submission script from the packaged
-`structurezyme.templates/slurm.sbatch.j2` template.
+`structurezyme.templates/slurm.sbatch.j2` template. The rendered script sets a
+job-scoped scratch `TMPDIR` (with a cleanup `trap`), scratch `HF_HOME` /
+`TORCH_HOME` caches, the shared Chai / RosettaFastRelax defaults, and
+`STRUCTUREZYME_ENV` (defaulting to `env_path` or the shared lab env).
 
 ## `structurezyme.hosts`
 
@@ -202,6 +211,8 @@ def apply_host_defaults(cfg: RunConfig, name: str | None = None) -> RunConfig
 ```
 
 Fill unset path fields on `cfg.paths` from the selected profile: `output_root`
-and `boltz_cache_dir` only if empty, `squidly_weights_dir` only if `None`, and
-`placer_env_path` only if it is still the built-in sentinel default. Returns the
-mutated `cfg`.
+and `boltz_cache_dir` only if empty, `squidly_weights_dir` and
+`chai_downloads_dir` only if `None`, and `placer_env_path` only if it is still
+the built-in sentinel default. Afterwards `${USER}`/`$USER`/`~` in the path
+values are expanded (with a `getpass.getuser()` fallback when `USER` is unset).
+Returns the mutated `cfg`.

@@ -128,8 +128,13 @@ Four selection methods vote independently, each recorded in `best_method`:
 ### Energy-aware selection (`fused_rank`)
 
 The selector now fuses inter-tool geometric consensus with the Rosetta
-`fastrelax_score` interaction energy via the `fused_rank` method. Energy is
-passed per-Entry from `LigandRMSD.__execute` into
+`fastrelax_score` total pose score via the `fused_rank` method. Note that
+`fastrelax_score` is the **total Rosetta pose score** — `scorefxn(pose)` in
+Rosetta Energy Units (REU), evaluated on the whole protein+ligand pose after
+`FastRelax` — *not* a decomposed ligand-binding or interaction free energy
+(ΔG). It still ranks poses usefully (a pose with worse total energy is, all
+else equal, the worse pose), but its absolute value must not be read as a
+binding affinity. Energy is passed per-Entry from `LigandRMSD.__execute` into
 `select_best_docked_structures`, and PLACER's `_select_one_per_entry` treats a
 `fused_rank` pick as authoritative (falling back to the geometric
 `_method_count` vote only when `fused_rank` is absent, e.g. fastrelax
@@ -146,7 +151,8 @@ Behavior:
   (`inter_tool_min_per_tool`), identical to the previous behavior.
 
 Score direction: `fastrelax_score` is ranked ascending (lower/more-negative
-REU = better) for all engines.
+total-pose REU = better) for all engines. Remember it is the whole-pose
+`scorefxn(pose)` value, not a ligand-binding ΔG (see above).
 
 **Future work:** 3-tool outlier trimming (best-2-of-3-tools consensus) is not
 yet implemented; add only if a real 3-tool run shows geometry distortion.

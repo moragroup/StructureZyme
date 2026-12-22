@@ -1,9 +1,38 @@
 #!/bin/bash
 #SBATCH --job-name={job_name}
 #SBATCH --partition={partition}
-#SBATCH --gres=gpu:{gpus}
+{gres_line}
 #SBATCH --time={time_limit}
 #SBATCH --output=%x-%j.out
 
 set -euo pipefail
+
+export TMPDIR="/scratch/${{USER}}/tmp/${{SLURM_JOB_ID}}"
+export TEMP="${{TMPDIR}}"
+export TMP="${{TMPDIR}}"
+export APPTAINER_TMPDIR="${{TMPDIR}}"
+export SINGULARITY_TMPDIR="${{TMPDIR}}"
+mkdir -p "${{TMPDIR}}"
+trap 'rm -rf "${{TMPDIR}}"' EXIT
+
+export HF_HOME="${{HF_HOME:-/scratch/${{USER}}/.cache/huggingface}}"
+export TORCH_HOME="${{TORCH_HOME:-/scratch/${{USER}}/.cache/torch}}"
+mkdir -p "${{HF_HOME}}" "${{TORCH_HOME}}"
+export DISABLE_PANDERA_IMPORT_WARNING=True
+
+if [ -d "/mnt/labs/data/mora/models/chai/0.6.1" ]; then
+    export CHAI_DOWNLOADS_DIR="${{CHAI_DOWNLOADS_DIR:-/mnt/labs/data/mora/models/chai/0.6.1}}"
+fi
+export FASTRELAX_ENV="${{FASTRELAX_ENV:-/mnt/labs/data/mora/software/RosettaFastRelax/env}}"
+export STRUCTUREZYME_ENV="${{STRUCTUREZYME_ENV:-{env_path}}}"
+unset VIRTUAL_ENV PYTHONHOME PYTHONPATH
+if command -v conda >/dev/null 2>&1; then
+    source "$(conda info --base)/etc/profile.d/conda.sh"
+    conda activate "$STRUCTUREZYME_ENV"
+elif [ -f "/mnt/nfs/vol8t/software/software/miniforge/25.9.1/etc/profile.d/conda.sh" ]; then
+    source "/mnt/nfs/vol8t/software/software/miniforge/25.9.1/etc/profile.d/conda.sh"
+    conda activate "$STRUCTUREZYME_ENV"
+fi
+export PATH="${{STRUCTUREZYME_ENV}}/bin:${{PATH}}"
+
 structurezyme run --config {config_path} --host {host}

@@ -43,7 +43,7 @@ def test_pipeline_accepts_squidly_kwargs():
     assert "squidly_num_threads" in params
 
 
-def test_pipeline_construction():
+def test_pipeline_construction(tmp_path):
     """Pipeline can be constructed with a minimal DataFrame."""
     from structurezyme.pipeline import Pipeline
     df = pd.DataFrame({
@@ -55,8 +55,8 @@ def test_pipeline_construction():
     })
     pipeline = Pipeline(
         df=df,
-        boltz_cache_dir="/tmp/fake_boltz_cache",
-        base_output_dir="/tmp/structurezyme_test_output",
+        boltz_cache_dir=str(tmp_path / "fake_boltz_cache"),
+        base_output_dir=str(tmp_path / "structurezyme_test_output"),
     )
     assert pipeline is not None
     # squidly_model_size is forwarded into the squidly StepConfig (not kept
@@ -84,7 +84,7 @@ def test_pipeline_accepts_placer_kwargs():
     assert params["placer_env_path"].default == "/mnt/labs/data/mora/software/PLACER/env"
 
 
-def test_pipeline_run_placer_without_ligand_raises():
+def test_pipeline_run_placer_without_ligand_raises(tmp_path):
     """Pipeline(run_placer=True) without placer_predict_ligand raises ValueError."""
     from structurezyme.pipeline import Pipeline
     import pandas as pd
@@ -98,8 +98,8 @@ def test_pipeline_run_placer_without_ligand_raises():
     with pytest.raises(ValueError, match="placer_predict_ligand"):
         Pipeline(
             df=df,
-            boltz_cache_dir="/tmp/fake",
-            base_output_dir="/tmp/structurezyme_test_placer_missing_ligand",
+            boltz_cache_dir=str(tmp_path / "fake"),
+            base_output_dir=str(tmp_path / "structurezyme_test_placer_missing_ligand"),
             run_placer=True,
         )
 
@@ -166,7 +166,7 @@ def test_pipeline_run_placer_false_skips_placer(tmp_path, monkeypatch):
     })
     Pipeline(
         df=df,
-        boltz_cache_dir="/tmp/fake",
+        boltz_cache_dir=str(tmp_path / "fake"),
         base_output_dir=str(tmp_path),
     ).run()
 
@@ -205,7 +205,7 @@ def test_pipeline_run_placer_true_invokes_execute(tmp_path, monkeypatch):
     })
     Pipeline(
         df=df,
-        boltz_cache_dir="/tmp/fake",
+        boltz_cache_dir=str(tmp_path / "fake"),
         base_output_dir=str(tmp_path),
         run_placer=True,
         placer_predict_ligand="A-HEM-154",

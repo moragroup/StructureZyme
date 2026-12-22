@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=fz_smoke
 #SBATCH --partition=gpu
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:rtx6000:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 #SBATCH --time=04:00:00
@@ -10,24 +10,46 @@
 
 set -euo pipefail
 
-STRUCTUREZYME_ENV="${STRUCTUREZYME_ENV:-/mnt/labs/data/mora/envs/structurezyme}"
-source "$(conda info --base)/etc/profile.d/conda.sh"
-conda activate "$STRUCTUREZYME_ENV"
+export TMPDIR="/scratch/${USER}/tmp/${SLURM_JOB_ID}"
+export TEMP="${TMPDIR}"
+export TMP="${TMPDIR}"
+export APPTAINER_TMPDIR="${TMPDIR}"
+export SINGULARITY_TMPDIR="${TMPDIR}"
+mkdir -p "${TMPDIR}"
+trap 'rm -rf "${TMPDIR}"' EXIT
 
-# Resolve repo root. Normal usage is `sbatch tools/smoke/run_phase_c_smoke.sbatch`
-# from the repo root, so SLURM_SUBMIT_DIR == repo root. Prefer the Slurm
-# submission dir; fall back to the dir two levels above this script
-# (tools/smoke/ -> repo root) for direct `bash` runs.
-if [ -n "${SLURM_SUBMIT_DIR:-}" ]; then
-    REPO_ROOT="$SLURM_SUBMIT_DIR"
+export HF_HOME="${HF_HOME:-/scratch/${USER}/.cache/huggingface}"
+export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/.cache/torch}"
+mkdir -p "${HF_HOME}" "${TORCH_HOME}"
+export DISABLE_PANDERA_IMPORT_WARNING=True
+
+STRUCTUREZYME_ENV="${STRUCTUREZYME_ENV:-/mnt/labs/data/mora/software/structurezyme-0.1.0/env}"
+unset VIRTUAL_ENV PYTHONHOME PYTHONPATH
+if command -v conda >/dev/null 2>&1; then
+    source "$(conda info --base)/etc/profile.d/conda.sh"
+    conda activate "$STRUCTUREZYME_ENV"
+elif [ -f "/mnt/nfs/vol8t/software/software/miniforge/25.9.1/etc/profile.d/conda.sh" ]; then
+    source "/mnt/nfs/vol8t/software/software/miniforge/25.9.1/etc/profile.d/conda.sh"
+    conda activate "$STRUCTUREZYME_ENV"
+fi
+export PATH="${STRUCTUREZYME_ENV}/bin:${PATH}"
+
+if [ -n "${STRUCTUREZYME_REPO:-}" ] && [ -f "${STRUCTUREZYME_REPO}/structurezyme/__init__.py" ]; then
+    REPO_ROOT="${STRUCTUREZYME_REPO}"
+elif [ -n "${SLURM_SUBMIT_DIR:-}" ] && [ -f "${SLURM_SUBMIT_DIR}/structurezyme/__init__.py" ]; then
+    REPO_ROOT="${SLURM_SUBMIT_DIR}"
+elif [ -n "${SLURM_JOB_ID:-}" ] && command -v scontrol >/dev/null 2>&1; then
+    _SCRIPT_PATH="$(scontrol show job "${SLURM_JOB_ID}" | sed -n 's/.*Command=\([^ ]*\).*/\1/p' | head -n1)"
+    REPO_ROOT="$(cd "$(dirname "${_SCRIPT_PATH}")/../.." && pwd)"
 else
     REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 fi
 cd "$REPO_ROOT"
 
-# Boltz cache path - edit if you keep it elsewhere
-BOLTZ_CACHE="${BOLTZ_CACHE:-$HOME/boltz_cache}"
-OUTPUT_DIR="${OUTPUT_DIR:-pipeline_output_phaseC_vina}"
+# Boltz cache - defaults to the shared lab copy
+BOLTZ_CACHE="${BOLTZ_CACHE:-/mnt/labs/data/mora/models/boltz/2.2.1}"
+# Shared NFS scratch so results are visible from login01 and all GPU nodes
+OUTPUT_DIR="${OUTPUT_DIR:-/netscratch/${USER}/structurezyme_runs/phaseC_vina_${SLURM_JOB_ID:-local}}"
 
 echo "host=$(hostname)  python=$(which python)  squidly=$(which squidly)"
 nvidia-smi | head -20 || true

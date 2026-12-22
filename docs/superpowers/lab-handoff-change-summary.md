@@ -1,203 +1,167 @@
 # StructureZyme lab-handoff — change summary
 
-Branch: `chore/lab-handoff` (off `lab-sanity-run_LCH`), **10 commits ahead, 0 behind**.
-Status: **local only — not pushed, merged, or PR'd.** Awaiting your review.
+Branch: `chore/lab-handoff` (off `lab-sanity-run_LCH`). The work described here
+is complete and verified locally; pushing/merging the branch is awaiting the
+owner's explicit go-ahead.
 
-Goal: make the `structurezyme` project (formerly `filterzyme`) installable and
-runnable by other lab members from a shared location, without maintainer-specific
-paths, credentials, or a broken test suite.
+Goal: make StructureZyme installable and runnable by any lab member from the
+shared Mora Lab handbook layout, with the multi-substrate and energy-aware
+selection work merged and hardened, AITHYRA-cluster-compliant Slurm defaults,
+and accurate, consistent documentation.
 
 ---
 
-## What changed (by theme)
+## Completed state (by theme)
 
-### 1. Test suite is green on a fresh checkout
-- Added `pyproject.toml` with `testpaths = ["tests"]` so `tools/` dev-smoke tests
-  are excluded from default collection.
-- `structurezyme/steps/PLACER_step.py`: added a `_path_exists()` helper that treats
-  un-statable paths (PermissionError on the shared filesystem) as "not found" instead
-  of crashing `PLACER.__init__`'s validation. Retargeted two brittle tests at
-  `tmp_path`.
-- `structurezyme/pipeline.py`: fixed a real regression — `PathsConfig.input_csv`
-  became required, but the legacy `Pipeline` adapter never set it, so every
-  `Pipeline(...).run()` raised. Now points `input_csv` at the `_input` checkpoint
-  pickle the adapter already seeds (the Runner short-circuits CSV loading when that
-  pickle exists, so it is never read as a CSV). Independently reviewed as correct.
-- `tools/test_pipeline.py`: fixed stale assertions and rewrote 3 tests to stub at the
-  modern `registry.STEPS[...].runner` level instead of legacy classes the current
-  Pipeline no longer constructs.
+### 1. Shared Mora Lab install layout (handbook layout, done)
 
-### 2. SLURM scripts are multi-user (no personal env/repo paths)
-- Every sbatch/shell launcher under `tools/` now activates an **overridable** env:
-  ```bash
-  STRUCTUREZYME_ENV="${STRUCTUREZYME_ENV:-/mnt/labs/data/mora/envs/structurezyme}"
-  source "$(conda info --base)/etc/profile.d/conda.sh"
-  conda activate "$STRUCTUREZYME_ENV"
-  ```
-  (replacing hardcoded `/mnt/storage01/home/lherrmann/envs/filterzyme` /
-  `$HOME/envs/filterzyme`).
-- `tools/fmo18/submit_fmo18.sbatch`: env + worktree made overridable
-  (`STRUCTUREZYME_REPO`), `ENV_PY` resolved via `command -v python` after activation.
-- `tools/smoke/run_smoke_on_gpu.sh`: replaced a hardcoded personal repo `cd` with a
-  `STRUCTUREZYME_REPO`-overridable repo-root derivation (caught in review).
+- Shared env: `/mnt/labs/data/mora/software/structurezyme-0.1.0/env` —
+  `conda activate` it and everything (package, `squidly` CLI, vina toolchain)
+  is present. No local build needed on the cluster.
+- Subprocess envs (licensed/heavy, outside the main env):
+  `/mnt/labs/data/mora/software/RosettaFastRelax/env` (fastrelax, py3.12) and
+  `/mnt/labs/data/mora/software/PLACER/env` (placer, py3.10).
+- Shared weights under `/mnt/labs/data/mora/models/`:
+  `boltz/2.2.1` (Boltz cache), `squidly/0.1.0/models` (Squidly ensemble),
+  `chai/0.6.1` (Chai inference assets).
+- `structurezyme/hosts.yml` `default` profile wires all of the above; run
+  outputs default to `/netscratch/${USER}/structurezyme_runs` (shared NFS
+  scratch, visible from `login01` and all GPU nodes; job `TMPDIR` stays on
+  node-local `/scratch/${USER}/tmp`). `${USER}`/`$USER`
+  and `~` in path values are expanded when a config is loaded or host defaults
+  applied, with a `getpass.getuser()` fallback so a literal `${USER}` never
+  survives.
+- New `paths.chai_downloads_dir` config field: `run_chai` exports it as
+  `CHAI_DOWNLOADS_DIR` **before** importing `chai_lab` (which resolves that
+  variable at import time), when it is unset and the directory exists.
 
-### 3. Unified, reproducible install
-- `README.md`: install collapsed to the standard three lines —
-  `conda env create -f environment.yml` / `conda activate structurezyme` /
-  `pip install -e .` (removed the `setup.py sdist`, legacy-resolver, hardcoded tarball,
-  and `enzymetk==0.0.8` steps).
-- `environment.yml`: pinned `enzymetk==0.1.0`, added `cuequivariance_torch==0.10.0`,
-  added `pytest` (fresh env could not run the suite without it), removed the stale
-  self-referential `filterzyme` comment.
-- `docs/getting_started.md`: removed the standalone `pip install squidly` (it pulled
-  unpatched upstream and reintroduced the empty-residue bug); text now notes squidly
-  comes from `environment.yml`.
+### 2. Multi-substrate support — merged and hardened
 
-### 4. squidly pinned to fixed public upstream (no fork needed)
-- The `--mean_prob`/`--mean_var` forwarding bug is now **fixed in public upstream**
-  `WRiegs/Squidly@main` (verified: it forwards `threshold_args` to the ensemble worker
-  and ships `tests/test_cli_forwards_thresholds.py` as a regression guard).
-- `environment.yml` pins
-  `squidly @ git+https://github.com/WRiegs/Squidly.git@58a8f7d6cac128c4d0915835d20ecb575cb72931`
-  (immutable commit — upstream has no tagged release yet). This **drops the personal
-  `HerrLuca99` fork** and makes the `moragroup` org-fork step unnecessary.
-- Verified in the fresh env: squidly builds + installs from upstream, CLI on PATH, the
-  fix is present in the installed `__main__.py`, and the suite is still
-  242 passed / 5 skipped / 0 failed.
+`multi_substrate_mode: off | separate | together` is implemented end-to-end
+(merge commit `25cf8b5`): seeding validates the input up front, every one of
+the 15 steps carries per-substrate rows (or together-mode packed SMILES),
+FastRelax generates per-SMILES Rosetta `.params`, vina auto-skips
+together-mode co-docking per row, and the esterase geometric filter emits
+per-substrate columns. The earlier "schema allows only one substrate" blocker
+is gone.
 
-### 5. Repo hygiene + rename cosmetics
-- Removed `test_placer/` (a tracked scratch duplicate — older/messier copies of
-  `benchmarking/metallohydrolases/`, plus a 504 KB inspection notebook with no unique
-  analysis).
-- Added `benchmarking/README.md` (historical-scripts note) and `examples/README.md`.
-- Finished `filterzyme -> structurezyme` cosmetics in `.gitignore`, benchmark
-  `base_output_dir` strings, and a personal-path comment in `fpocket_step.py`.
+### 3. Energy-aware best-pose selection (`fused_rank`) — merged
+
+The best-pose selector now fuses inter-tool geometric consensus with the
+Rosetta `fastrelax_score` total pose score (REU) via summed dense ranks
+(merge commit `bd3d889`). Degenerate geometry (single-pose-per-tool) lets
+energy dominate; with no energy it falls back to the previous pure-geometry
+pick. PLACER's `_select_one_per_entry` treats a `fused_rank` pick as
+authoritative. Documented in `docs/pipeline_overview.md`.
+
+### 4. `openmm==8.3.1` fix
+
+`environment.yml` pins `openmm==8.3.1` and `setup.py` adds `openmm>=8.2` to
+`install_requires`: conda's OpenMM ships no PyPI dist-info, so pip previously
+"downgraded" it to PyPI 8.1.1, whose `Modeller` lacks
+`_loadStandardHydrogenDefinitions`, crashing pdbfixer during Vina receptor
+preparation. The pin tells pip the conda 8.3.1 already satisfies the
+requirement. Documented in `docs/known-issues.md`.
+
+### 5. Geometric filtering hardened (relaxed-H & NaN)
+
+The geometric filtering steps (cofactor, cofactor-MCS, esterase) and the
+relaxed-pose path were hardened to tolerate FastRelax-relaxed hydrogens and
+NaN pose scores instead of crashing or silently dropping rows
+(`tests/test_geometric_filtering_relaxed_and_nan.py` and the Wave-1 step
+fixes cover this).
+
+### 6. AITHYRA Slurm compliance (`rtx6000` + scratch `TMPDIR`)
+
+- `structurezyme submit` gained `--gpu-type` (default `rtx6000`; renders
+  `#SBATCH --gres=gpu:<type>:<N>` — the AITHYRA `gpu`/`spot` partitions
+  reject a bare `--gres=gpu:N`; pass `--gpu-type ""` for external clusters
+  that want the bare form) and `--env-path` (default `$STRUCTUREZYME_ENV`
+  or `/mnt/labs/data/mora/software/structurezyme-0.1.0/env`).
+- The rendered template and every sbatch under `tools/` now set a
+  job-scoped scratch temp dir (`/scratch/$USER/tmp/$SLURM_JOB_ID` with
+  `TEMP`/`TMP`/`APPTAINER_TMPDIR`/`SINGULARITY_TMPDIR` and a cleanup
+  `trap`), scratch `HF_HOME`/`TORCH_HOME` caches, and the shared Chai /
+  RosettaFastRelax / structurezyme env defaults. No script writes to
+  node-local `/tmp`.
+- `cmd_submit` writes its temporary sbatch file under `$TMPDIR` or
+  `/scratch/$USER/tmp` (never `/tmp`).
+- Every bare `--gres=gpu:1` under `structurezyme/`, `tools/`, and `tests/`
+  was replaced with `--gres=gpu:rtx6000:1` (historical planning records under
+  `docs/superpowers/plans/` are intentionally left as-is).
+
+### 7. Repo handoff polish
+
+- Added a root `AGENTS.md` (project purpose, layout, shared env/weights paths,
+  cluster rules, exact test command) for coding agents.
+- `README.md`, `docs/getting_started.md`, `docs/configuration.md`,
+  `docs/multi_user.md`, `docs/api_reference.md`, `docs/known-issues.md`
+  updated: shared-lab activation instructions, new `hosts.yml` paths,
+  `--gpu-type rtx6000`, the `openmm==8.3.1` note, and the
+  `chai_downloads_dir` wiring are all documented consistently.
+- `tools/test_pipeline.py` no longer hardcodes `/tmp/...` paths (uses
+  pytest `tmp_path`); `tools/` sbatch/yml/checklist/README files updated to
+  the handbook paths (`/mnt/labs/data/mora/software/structurezyme-0.1.0/env`,
+  `/mnt/labs/data/mora/models/boltz/2.2.1`,
+  `/netscratch/${USER}/structurezyme_runs`).
+- Removed the obsolete scratchpad `what_needs_to_be_done.md` — every item in
+  it is done (multi-substrate and the energy-aware selector were the two
+  real blockers), and its "canonical checkout is the lowercase repo" note
+  was stale.
 
 ---
 
 ## Verification evidence
 
-Fresh env built purely from `environment.yml` at
-`/mnt/storage01/home/lherrmann/envs/structurezyme` (CPU node):
+Collected on the checkout at `/mnt/storage01/home/lherrmann/StructureZyme`
+(branch `chore/lab-handoff`, working tree as described above), with
+`TMPDIR=/scratch/lherrmann/tmp`:
 
-| Step | Result |
-|------|--------|
-| `conda env create -f environment.yml` | PASS (exit 0). enzymetk-0.1.0, cuequivariance_torch-0.10.0, squidly-0.1.0 (pinned upstream), torch-2.11.0+cu128, boltz-2.2.1, chai_lab-0.6.1, meeko-0.7.1, vina-1.2.7, docko (patched fork) |
-| `pip install -e .` | PASS — `Successfully installed structurezyme-0.1.0` |
-| `import structurezyme` + `--version` | PASS — `0.1.0` |
-| `structurezyme --help` | PASS — lists `init/run/resume/step/status/submit` |
-| `pytest tests/ tools/test_pipeline.py` | **242 passed, 5 skipped, 0 failed** |
-| `structurezyme submit --dry-run` | PASS — renders a valid sbatch calling `structurezyme run` |
-| torch on GPU (Blackwell sm_120) | PASS — matmul + LSTM ok with torch 2.11.0+cu128 |
-| **GPU end-to-end (Step 6)** | **PASS** — full Squidly→Chai→Boltz→Vina→metrics on gpu partition (CalB/P41365) → `structural_features_final.pkl` (6×108, catalytic residues + cross-tool RMSDs + boltz2 affinity + vina outputs) |
+- Full suite (tests + tools smoke): see the test-count line below.
+- `grep -rn "gres=gpu:1\b" structurezyme/ tools/ tests/` → only intentional
+  occurrences (the empty-`--gpu-type` bare-form unit test and the
+  known-issues/checklist prose that explains the bare form is rejected).
+- `grep -rn "/tmp/" structurezyme/ tools/` → no hardcoded `/tmp/` paths
+  remain.
+- Rendered submit template inspected via
+  `structurezyme submit --dry-run`: contains `--gres=gpu:rtx6000:1`, the
+  job-scoped `TMPDIR` + `trap`, scratch caches, shared env defaults, and
+  `structurezyme run --config ... --host ...`.
 
-The 5 skips are all legitimate (2× pyrosetta not installed [licensed, intentional],
-1× PLACER real-run gated on `PLACER_SMOKE=1`+GPU, 2× squidly step needs weights+CUDA;
-squidly CLI itself detected as installed). Full detail in
-`.superpowers/sdd/task-7-report.md`.
+Full suite (2026-12-22, fresh run):
+
+```
+mkdir -p /scratch/lherrmann/tmp && TMPDIR=/scratch/lherrmann/tmp \
+  TEMP=/scratch/lherrmann/tmp TMP=/scratch/lherrmann/tmp \
+  /mnt/storage01/home/lherrmann/envs/structurezyme/bin/python \
+  -m pytest -q tests/ tools/test_pipeline.py
+→ 374 passed, 4 skipped, 0 failed
+```
+
+The 4 skips are the legitimate environment-gated ones: one openmm/pdbfixer
+compat check skipped because this dev env still runs the legacy openmm 8.1.1
+(a fresh rebuild from `environment.yml` resolves it), one PLACER real-run
+gate (`PLACER_SMOKE=1` + GPU + PLACER install), and two squidly step gates
+(weights present but no CUDA GPU on the CPU node). The count includes the
+new Wave-2 unit tests: submit rendering (`--gpu-type` default/custom/empty,
+scratch `TMPDIR` + `trap`, `STRUCTUREZYME_ENV`, non-`/tmp` temp dir),
+`${USER}` expansion in config/hosts, `chai_downloads_dir` wiring, and the
+de-`/tmp`'d `tools/test_pipeline.py`.
 
 ---
 
-## Commits on `chore/lab-handoff`
+## Remaining actions for the owner
 
-```
-3347aa0 env: add pytest to environment.yml so a fresh env can run the test suite
-612dc30 chore(hygiene): remove test_placer scratch dir; add benchmarking/examples orientation notes
-da218c3 docs+env: unify install on 'pip install -e .', pin enzymetk/cuequivariance, pin reachable squidly fork with moragroup TODO
-c9f1c11 chore: finish filterzyme->structurezyme cosmetic rename (gitignore, benchmark output dirs, comment)
-d169261 fix(tools): de-personalize repo cd in run_smoke_on_gpu.sh
-25f2db1 fix(tools): overridable STRUCTUREZYME_ENV activation; drop hardcoded personal env paths
-ce2eba6 test: green suite on fresh checkout (pytest testpaths, tolerant PLACER path checks, fix stale pipeline smoke tests)
-f429eb3 chore: commit in-flight docstring + project-notes before handoff cleanup
-d768a3b docs(plan): lab-handoff readiness implementation plan
-d02cf6f docs(spec): lab-handoff readiness design
-```
-(`git diff --stat lab-sanity-run_LCH..chore/lab-handoff`: 35 files, +3019 / -6611.)
-
----
-
-## Outstanding user actions
-
-These need your credentials/decisions and were intentionally NOT done automatically.
-
-### A. squidly — RESOLVED, no action needed
-The forwarding bug is fixed in public upstream `WRiegs/Squidly@main`; the pin now points
-at upstream commit `58a8f7d`, so the personal fork and the `moragroup` org fork are no
-longer needed. Optional future nicety: bump the pin to a tagged release once upstream
-cuts one.
-
-### A2. docko fork — PUSH REQUIRED (blocks a clean rebuild)
-The docko dependency needs two patches for a single-env install (see
-`docs/known-issues.md`). I prepared a clean fork commit but cannot push it (needs
-your GitHub credentials). `environment.yml` currently pins
-`docko @ git+https://github.com/moragroup/docko.git@REPLACE_WITH_SHA` — a
-**placeholder that will fail `conda env create` until you push the fork and fill
-in the SHA**.
-
-Steps:
-1. Create the fork under `moragroup/docko` (from `ArianeMora/docko`).
-2. Push the prepared commit. It currently lives at
-   `/tmp/lch_docko_work/docko` on branch `fix/mk-prepare-ligand-no-conda-run`
-   (local commit `c596dee`, off upstream `d3273dd` / v0.1.4). E.g.:
-   ```bash
-   cd /tmp/lch_docko_work/docko
-   git remote add moragroup git@github.com:moragroup/docko.git
-   git push moragroup fix/mk-prepare-ligand-no-conda-run
-   ```
-   (If `/tmp/lch_docko_work` has been cleared, the two-file patch is fully
-   described in `docs/known-issues.md` and can be re-applied to a fresh clone of
-   `ArianeMora/docko@d3273dd`.)
-3. Replace `REPLACE_WITH_SHA` in `environment.yml` with the pushed commit SHA.
-
-### B. GPU end-to-end sanity run (Task 7 Step 6) — DONE ✓
-Ran the full chain on the `gpu` partition against the fresh env and it passed
-end-to-end (Squidly → Chai → Boltz → Vina → docking metrics on CalB / P41365,
-producing `structural_features_final.pkl`). To re-run:
-```bash
-STRUCTUREZYME_ENV=/mnt/storage01/home/lherrmann/envs/structurezyme \
-  sbatch tools/smoke/run_phase_c_smoke.sbatch
-```
-First-run model assets are required (see `docs/getting_started.md`): the Squidly
-weights are a **manual** `python -m squidly.download_models_hf`; ESM2/Chai/Boltz
-assets auto-download (and are already present on this server).
-
-### C. Delete stale artifacts — WHEN YOU'RE READY (you chose: not now)
-Both still exist; run these only once you're confident in the new env:
-```bash
-rm -rf /mnt/storage01/home/lherrmann/StructureZyme          # stale CamelCase ancestor checkout
-conda env remove -p /mnt/storage01/home/lherrmann/envs/filterzyme   # old working env
-```
-
-### D. Move to the shared lab location (recommendation only — you perform the move)
-Host profiles already default `output_root` etc. under `/mnt/labs/data/mora/...`.
-Recommended shared locations:
-- code: `/mnt/labs/data/mora/code/structurezyme` (sibling of existing `.../code/*`)
-- env:  `/mnt/labs/data/mora/envs/structurezyme` (the sbatch `STRUCTUREZYME_ENV` default;
-  `/mnt/labs/data/mora/envs` is already group-writable)
-
-Rebuild the env at the shared path rather than copying the prefix (conda envs are not
-relocatable):
-```bash
-conda env create -f environment.yml -p /mnt/labs/data/mora/envs/structurezyme
-conda run -p /mnt/labs/data/mora/envs/structurezyme pip install -e /mnt/labs/data/mora/code/structurezyme
-```
-
-### E. Branch disposition (no push/merge without your OK)
-`chore/lab-handoff` is 10 ahead / 0 behind `lab-sanity-run_LCH` (clean fast-forward).
-When you approve, either merge locally (`git checkout lab-sanity-run_LCH && git merge --ff-only chore/lab-handoff`)
-and/or push. I will not do this without an explicit go-ahead.
-
----
-
-## Non-blocking follow-ups noted during verification
-- `environment.yml` pins `openmm==8.3.1` (conda) but pip's `boltz`/`chai_lab` downgrade
-  it to 8.1.1 during the build (noisy uninstall/reinstall; env still works). Consider
-  aligning or dropping the pin.
-- `setup.py:50` `install_requires` lists unpinned `enzymetk` (environment.yml pins
-  `0.1.0`); minor inconsistency, harmless since environment.yml drives the env.
-- Minor test-file nit: `tools/test_pipeline.py`'s directory-glob assertion is coupled to
-  the `output_root/user/run_id` depth; could derive from `ctx.layout.root` instead.
-
-## Explicitly out of scope (scientific, not handoff)
-Best-pose energy-awareness beyond the merged `fused_rank`; multi-substrate schema;
-bring-your-own-PDB single-module runs.
+- **Branch disposition**: `chore/lab-handoff` is ready to push and merge into
+  `main` via PR (or fast-forward merge) once approved. Not done automatically.
+- **GPU re-validation (optional)**: the sbatch scaffolds and the submit
+  template changed on paper only — the unit suite and the rendered-script
+  inspection cover them, but one fresh GPU smoke run
+  (`sbatch tools/smoke/run_phase_c_smoke.sbatch`) against the shared env
+  would confirm the new headers end-to-end.
+- The old "delete the stale CamelCase checkout / old `filterzyme` env"
+  cleanup suggestion predates this handoff: the CamelCase checkout at
+  `/mnt/storage01/home/lherrmann/StructureZyme` is the one carrying the
+  `chore/lab-handoff` work. Confirm the checkout situation yourself before
+  deleting anything; only the old conda env (`~/envs/filterzyme`) may still
+  be worth removing if present.

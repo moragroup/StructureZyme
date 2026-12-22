@@ -6,12 +6,23 @@ and the command-line workflow.
 
 ## Environment
 
-StructureZyme runs in the `structurezyme` conda environment defined by
-`environment.yml`. Create it and install the package itself:
+On the AITHYRA cluster the shared lab install is already built — just activate
+it (it contains the package, the `squidly` CLI, and the vina toolchain):
+
+```bash
+conda activate /mnt/labs/data/mora/software/structurezyme-0.1.0/env
+```
+
+To build your own environment instead, `environment.yml` defines it. Create
+it, install `chai_lab` with `--no-deps` (its wheel metadata caps `torch<2.7`,
+whereas Blackwell `sm_120` GPUs require `torch==2.11.0+cu128`; all of
+`chai_lab`'s runtime dependencies are already listed in `environment.yml`),
+and install the package itself:
 
 ```bash
 conda env create -f environment.yml
 conda activate structurezyme
+pip install --no-deps chai_lab==0.6.1
 pip install -e .
 ```
 
@@ -65,8 +76,13 @@ HuggingFace repo `WillRieger/Squidly`; StructureZyme never bundles or loads
 `squidly` is already installed by `environment.yml` — no separate
 `pip install squidly` step is needed (doing so would pull the unpatched
 upstream package and reintroduce the empty-residue bug; see
-[known-issues.md](known-issues.md)). Run the following once, after creating
-the `structurezyme` environment, to download the model weights:
+[known-issues.md](known-issues.md)).
+
+On the AITHYRA cluster you do not need to download anything: the shared lab
+weights live at `/mnt/labs/data/mora/models/squidly/0.1.0/models`, and the
+`default` host profile wires them in via `paths.squidly_weights_dir`
+automatically. Only for a self-built environment, run the following once after
+creating it, to download the model weights:
 
 ```bash
 # The Squidly ensemble weights are git-ignored in the Squidly repo and are NOT
@@ -109,6 +125,17 @@ Notes for shared/lab installs:
   shared copy: set `CHAI_DOWNLOADS_DIR` to a shared Chai assets dir, reuse a
   shared `~/.cache/torch/hub` for the ESM2 base model, and pass a shared Boltz
   cache dir.
+- On the AITHYRA cluster the shared copies already exist and are wired in by
+  the `default` host profile (`structurezyme/hosts.yml`):
+  - Boltz cache: `/mnt/labs/data/mora/models/boltz/2.2.1`
+  - Squidly weights: `/mnt/labs/data/mora/models/squidly/0.1.0/models`
+  - Chai assets: `/mnt/labs/data/mora/models/chai/0.6.1` — the `chai` step
+    exports this as `CHAI_DOWNLOADS_DIR` (via `paths.chai_downloads_dir`)
+    before `chai_lab` is imported, since `chai_lab` resolves that variable at
+    import time.
+  - Run outputs default to `/netscratch/${USER}/structurezyme_runs` (shared
+    NFS scratch, visible from `login01` and all GPU nodes; job `TMPDIR` stays
+    on node-local `/scratch/${USER}/tmp`).
 - The Chai CDN (`chaiassets.com`) occasionally drops large-file downloads
   mid-transfer (`ChunkedEncodingError: Connection broken`). If this happens,
   re-run the step, or pre-seed `<site-packages>/downloads` (or
@@ -124,6 +151,11 @@ Notes for shared/lab installs:
 # Override the env path / partition if needed via STRUCTUREZYME_ENV, BOLTZ_CACHE.
 sbatch tools/smoke/run_phase_c_smoke.sbatch
 ```
+
+The sbatch scripts request `--gres=gpu:rtx6000:1` — the AITHYRA `gpu`/`spot`
+partitions reject a bare `--gres=gpu:1` — and set up a job-scoped scratch
+`TMPDIR` (`/scratch/$USER/tmp/$SLURM_JOB_ID`, removed on exit) plus scratch
+`HF_HOME`/`TORCH_HOME` caches, so nothing is written to node-local `/tmp`.
 
 On success it writes `.../geometricfiltering/structural_features_final.pkl`
 alongside per-step outputs (`docking/squidly.pkl`, `docking/boltz.pkl`,

@@ -19,15 +19,21 @@ back the manifest + log tail for F2 verification.
 - [x] Full test suite: 118 passed, 3 skipped.
 
 ## Before you submit
-- [ ] Env `structurezyme` (default `/mnt/labs/data/mora/envs/structurezyme`, override with `$STRUCTUREZYME_ENV`) has StructureZyme
+- [ ] Env `structurezyme` (default `/mnt/labs/data/mora/software/structurezyme-0.1.0/env`, override with `$STRUCTUREZYME_ENV`) has StructureZyme
       installed (`pip install -e .` from the repo root so the `structurezyme`
       console entry point exists — verify: `which structurezyme`).
 - [ ] `squidly` on PATH (`which squidly`).
 - [ ] Vina toolchain present: `which vina obabel mk_prepare_ligand.py`.
 - [ ] PyRosetta importable (`python -c "import pyrosetta"`) for fastrelax.
 - [ ] PLACER env exists at `/mnt/labs/data/mora/software/PLACER/env`.
-- [ ] Host paths exist + writable: `/mnt/labs/data/mora/structurezyme_runs`,
-      `/mnt/labs/data/mora/boltz_cache`.
+- [ ] Host paths exist: `/netscratch/${USER}/structurezyme_runs` (writable;
+      shared NFS scratch, visible from `login01` and all GPU nodes),
+      `/mnt/labs/data/mora/models/boltz/2.2.1` (shared Boltz cache),
+      `/mnt/labs/data/mora/models/squidly/0.1.0/models` (shared Squidly
+      weights), `/mnt/labs/data/mora/models/chai/0.6.1` (shared Chai assets).
+- [ ] GPU requests name the card type: the AITHYRA `gpu`/`spot` partitions
+      reject a bare `--gres=gpu:1`; the sbatch scripts here already use
+      `--gres=gpu:rtx6000:1`.
 
 ## Submit
 ```bash
@@ -42,19 +48,19 @@ structurezyme run --config tools/gpu_run/run.yml --host default
 ```
 
 ## After it finishes — paste these back for F2 verification
-Run dir: `/mnt/labs/data/mora/structurezyme_runs/lherrmann/gpu-allmodules-01`
+Run dir: `/netscratch/${USER}/structurezyme_runs/lherrmann/gpu-allmodules-01`
 
 1. The manifest table:
    ```bash
-   structurezyme status --run-dir /mnt/labs/data/mora/structurezyme_runs/lherrmann/gpu-allmodules-01
+   structurezyme status --run-dir /netscratch/${USER}/structurezyme_runs/lherrmann/gpu-allmodules-01
    ```
 2. The checkpoint list:
    ```bash
-   ls -1 /mnt/labs/data/mora/structurezyme_runs/lherrmann/gpu-allmodules-01/checkpoints
+   ls -1 /netscratch/${USER}/structurezyme_runs/lherrmann/gpu-allmodules-01/checkpoints
    ```
 3. The last ~60 lines of the log:
    ```bash
-   tail -60 /mnt/labs/data/mora/structurezyme_runs/lherrmann/gpu-allmodules-01/logs/structurezyme.log
+   tail -60 /netscratch/${USER}/structurezyme_runs/lherrmann/gpu-allmodules-01/logs/structurezyme.log
    ```
 4. The Slurm `.out`/`.err` tail if the job failed.
 
@@ -68,7 +74,7 @@ Run dir: `/mnt/labs/data/mora/structurezyme_runs/lherrmann/gpu-allmodules-01`
 If the job is interrupted (or you cancel it mid-run), just resubmit — completed
 steps are skipped via their checkpoints:
 ```bash
-structurezyme resume --run-dir /mnt/labs/data/mora/structurezyme_runs/lherrmann/gpu-allmodules-01
+structurezyme resume --run-dir /netscratch/${USER}/structurezyme_runs/lherrmann/gpu-allmodules-01
 ```
 
 ---
@@ -116,7 +122,7 @@ sbatch tools/gpu_run/run_multirow.sbatch
 - [x] Full test suite: 143 passed, 3 skipped.
 
 ## After it finishes — paste back for verification
-Run dir: `/mnt/labs/data/mora/structurezyme_runs/lherrmann/gpu-multirow-01`
+Run dir: `/netscratch/${USER}/structurezyme_runs/lherrmann/gpu-multirow-01`
 1. `structurezyme status --run-dir <run dir>` (manifest: all 15 `OK`).
 2. `ls -1 <run dir>/checkpoints`.
 3. `tail -60 <run dir>/logs/structurezyme.log`.

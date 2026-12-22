@@ -26,6 +26,9 @@ def apply_host_defaults(cfg: RunConfig, name: str | None = None) -> RunConfig:
         p.boltz_cache_dir = prof.get("boltz_cache_dir", p.boltz_cache_dir)
     if p.squidly_weights_dir is None:
         p.squidly_weights_dir = prof.get("squidly_weights_dir")
+    if p.chai_downloads_dir is None:
+        p.chai_downloads_dir = prof.get("chai_downloads_dir")
     if p.placer_env_path == _SENTINEL_PLACER and "placer_env_path" in prof:
         p.placer_env_path = prof["placer_env_path"]
+    p.expand_path_vars()
     return cfg

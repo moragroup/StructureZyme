@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=sz_fulldag_smoke
 #SBATCH --partition=gpu
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:rtx6000:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 #SBATCH --time=12:00:00
@@ -9,27 +9,56 @@
 #SBATCH --error=%x_%j.err
 
 # Full-DAG GPU smoke: all 15 steps incl. fastrelax (subprocess -> RosettaFastRelax
-# venv) and placer, against the FRESH handoff env. Submit from repo root:
+# venv) and placer, against the FRESH handoff env. Works from any submit dir
+# (repo root, ~, absolute path):
 #   mkdir -p smoke_logs
 #   sbatch --output="$PWD/smoke_logs/%x_%j.out" --error="$PWD/smoke_logs/%x_%j.err" \
-#          tools/smoke/run_full_dag_smoke.sbatch
-# Logs MUST be on shared storage; the override above puts them under the repo.
+#          /mnt/storage01/home/lherrmann/StructureZyme/tools/smoke/run_full_dag_smoke.sbatch
+# Logs MUST be on shared storage; the override above puts them under $PWD.
 set -euo pipefail
 
-STRUCTUREZYME_ENV="${STRUCTUREZYME_ENV:-/mnt/labs/data/mora/envs/structurezyme}"
+export TMPDIR="/scratch/${USER}/tmp/${SLURM_JOB_ID}"
+export TEMP="${TMPDIR}"
+export TMP="${TMPDIR}"
+export APPTAINER_TMPDIR="${TMPDIR}"
+export SINGULARITY_TMPDIR="${TMPDIR}"
+mkdir -p "${TMPDIR}"
+trap 'rm -rf "${TMPDIR}"' EXIT
+
+export HF_HOME="${HF_HOME:-/scratch/${USER}/.cache/huggingface}"
+export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/.cache/torch}"
+mkdir -p "${HF_HOME}" "${TORCH_HOME}"
+export DISABLE_PANDERA_IMPORT_WARNING=True
+if [ -d "/mnt/labs/data/mora/models/chai/0.6.1" ]; then
+    export CHAI_DOWNLOADS_DIR="${CHAI_DOWNLOADS_DIR:-/mnt/labs/data/mora/models/chai/0.6.1}"
+fi
+
+STRUCTUREZYME_ENV="${STRUCTUREZYME_ENV:-/mnt/labs/data/mora/software/structurezyme-0.1.0/env}"
 FASTRELAX_ENV="${FASTRELAX_ENV:-/mnt/labs/data/mora/software/RosettaFastRelax/env}"
 export FASTRELAX_ENV
-source "$(conda info --base)/etc/profile.d/conda.sh"
-conda activate "$STRUCTUREZYME_ENV"
+unset VIRTUAL_ENV PYTHONHOME PYTHONPATH
+if command -v conda >/dev/null 2>&1; then
+    source "$(conda info --base)/etc/profile.d/conda.sh"
+    conda activate "$STRUCTUREZYME_ENV"
+elif [ -f "/mnt/nfs/vol8t/software/software/miniforge/25.9.1/etc/profile.d/conda.sh" ]; then
+    source "/mnt/nfs/vol8t/software/software/miniforge/25.9.1/etc/profile.d/conda.sh"
+    conda activate "$STRUCTUREZYME_ENV"
+fi
+export PATH="${STRUCTUREZYME_ENV}/bin:${PATH}"
 
-if [ -n "${SLURM_SUBMIT_DIR:-}" ]; then
-    REPO_ROOT="$SLURM_SUBMIT_DIR"
+if [ -n "${STRUCTUREZYME_REPO:-}" ] && [ -f "${STRUCTUREZYME_REPO}/structurezyme/__init__.py" ]; then
+    REPO_ROOT="${STRUCTUREZYME_REPO}"
+elif [ -n "${SLURM_SUBMIT_DIR:-}" ] && [ -f "${SLURM_SUBMIT_DIR}/structurezyme/__init__.py" ]; then
+    REPO_ROOT="${SLURM_SUBMIT_DIR}"
+elif [ -n "${SLURM_JOB_ID:-}" ] && command -v scontrol >/dev/null 2>&1; then
+    _SCRIPT_PATH="$(scontrol show job "${SLURM_JOB_ID}" | sed -n 's/.*Command=\([^ ]*\).*/\1/p' | head -n1)"
+    REPO_ROOT="$(cd "$(dirname "${_SCRIPT_PATH}")/../.." && pwd)"
 else
     REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 fi
 cd "$REPO_ROOT"
 
-echo "host=$(hostname) python=$(which python) fastrelax_env=$FASTRELAX_ENV"
+echo "host=$(hostname) repo_root=$REPO_ROOT python=$(which python) fastrelax_env=$FASTRELAX_ENV"
 nvidia-smi | head -20 || true
 
 # Use a UNIQUE run_id per smoke so we always execute all 15 steps freshly into
@@ -39,26 +68,31 @@ nvidia-smi | head -20 || true
 # written by a different numpy (>=2.0) can't even be read by this env's numpy
 # 1.26.x. A fresh run_id avoids both. We derive it from the SLURM job id.
 RUN_ID="smoke-${SLURM_JOB_ID:-$(date +%Y%m%d-%H%M%S)}"
-OUTPUT_ROOT="/mnt/labs/data/mora/structurezyme_runs"
-RUN_USER="lherrmann"
+OUTPUT_ROOT="/netscratch/${USER}/structurezyme_runs"
+RUN_USER="${USER}"
 RUN_DIR="${OUTPUT_ROOT}/${RUN_USER}/${RUN_ID}"
+INPUT_PKL="${RUN_DIR}.input.pkl"
 echo "run_id=$RUN_ID run_dir=$RUN_DIR"
 
 # Materialize a config override on shared storage with the unique run_id.
+# The input pickle is generated next to the run dir so the smoke job never
+# writes inside the git repository.
 mkdir -p "$(dirname "$RUN_DIR")"
 SMOKE_CFG="${RUN_DIR}.run.yml"
-python - "$RUN_ID" "$SMOKE_CFG" <<'PY'
+python - "$RUN_ID" "$RUN_USER" "$SMOKE_CFG" "$INPUT_PKL" <<'PY'
 import sys, yaml
-run_id, out_cfg = sys.argv[1], sys.argv[2]
+run_id, run_user, out_cfg, input_pkl = sys.argv[1:5]
 with open("tools/gpu_run/run.yml") as fh:
     cfg = yaml.safe_load(fh)
 cfg.setdefault("runtime", {})["run_id"] = run_id
+cfg.setdefault("runtime", {})["user"] = run_user
+cfg.setdefault("paths", {})["input_csv"] = input_pkl
 with open(out_cfg, "w") as fh:
     yaml.safe_dump(cfg, fh, sort_keys=False)
-print(f"wrote {out_cfg} with runtime.run_id={run_id}")
+print(f"wrote {out_cfg} with runtime.run_id={run_id} runtime.user={run_user} paths.input_csv={input_pkl}")
 PY
 
-python tools/gpu_run/make_input.py --output tools/gpu_run/input.pkl
+python tools/gpu_run/make_input.py --output "$INPUT_PKL"
 structurezyme run --config "$SMOKE_CFG" --host default
 
 echo "---- VALIDATION ----"
@@ -99,6 +133,13 @@ def _safe_read_pickle(path):
     except Exception as e:  # e.g. cross-numpy-version pickle -> ModuleNotFoundError
         return None, f"{type(e).__name__}: {e}"
 
+
+# chai: CIFs include HETATM ligand records (guards against silent RDKit ligand drop)
+chai_cifs = sorted((run / "docking" / "chai").rglob("*.cif"))
+check("chai produced CIFs", len(chai_cifs) > 0, f"{len(chai_cifs)} files")
+if chai_cifs:
+    has_hetatm = any("HETATM" in p.read_text() for p in chai_cifs)
+    check("chai CIFs contain HETATM ligand atoms", has_hetatm, chai_cifs[0].name)
 
 # fastrelax: checkpoint + relaxed pdbs + score column populated
 fr_ckpt = run / "checkpoints" / "fastrelax.pkl"
