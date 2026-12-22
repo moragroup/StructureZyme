@@ -1,8 +1,10 @@
 # tests/test_config.py
+import os
+
 import pytest
 from pydantic import ValidationError
 
-from structurezyme.config import RunConfig, load_config
+from structurezyme.config import RunConfig, PathsConfig, load_config
 
 def _minimal():
     return RunConfig(paths={"output_root": "/tmp/out", "boltz_cache_dir": "/tmp/cache"})
@@ -53,3 +55,34 @@ def test_multi_substrate_mode_roundtrips(tmp_path):
     p = tmp_path / "run.yml"
     cfg.write(p)
     assert load_config(p).multi_substrate_mode == "together"
+
+def test_load_config_expands_user_var(tmp_path, monkeypatch):
+    monkeypatch.setenv("USER", "alice")
+    p = tmp_path / "run.yml"
+    p.write_text(
+        "paths:\n"
+        "  output_root: /scratch/${USER}/structurezyme_runs\n"
+        "  boltz_cache_dir: /scratch/$USER/boltz\n"
+        "  input_csv: /in.csv\n"
+    )
+    cfg = load_config(p)
+    assert cfg.paths.output_root == "/scratch/alice/structurezyme_runs"
+    assert cfg.paths.boltz_cache_dir == "/scratch/alice/boltz"
+    assert cfg.paths.input_csv == "/in.csv"
+
+def test_load_config_expansion_never_leaves_literal_user(tmp_path, monkeypatch):
+    monkeypatch.delenv("USER", raising=False)
+    import getpass
+    p = tmp_path / "run.yml"
+    p.write_text(
+        "paths:\n"
+        "  output_root: /scratch/${USER}/structurezyme_runs\n"
+        "  boltz_cache_dir: /c\n"
+    )
+    cfg = load_config(p)
+    assert cfg.paths.output_root == (
+        f"/scratch/{getpass.getuser()}/structurezyme_runs")
+
+def test_paths_config_has_chai_downloads_dir_default_none():
+    p = PathsConfig()
+    assert p.chai_downloads_dir is None

@@ -30,9 +30,14 @@ legacy ``Pipeline.run()``:
 """
 from pathlib import Path
 
+import logging
+
 import pandas as pd
 
+from structurezyme.utils.chai_compat import configure_chai_runtime
 from structurezyme.utils.helpers import iter_substrates
+
+logger = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------------------------
@@ -183,6 +188,25 @@ def run_squidly(ctx, spec) -> pd.DataFrame:
 
     df["Sequence"] = df["Sequence"].apply(clean_protein_sequence)
 
+    # Optional local squidly weights dir -> `--model-folder`. Falls back to
+    # squidly's packaged models/ when nothing is configured, or when the
+    # configured path does not exist on disk yet (e.g. a fresh checkout on a
+    # host without the shared weights), so existing envs keep working.
+    paths_cfg = getattr(ctx.config, "paths", None)
+    configured_model_folder = opts.get("model_folder") or (
+        getattr(paths_cfg, "squidly_weights_dir", None) if paths_cfg else None
+    )
+    model_folder = None
+    if configured_model_folder is not None and str(configured_model_folder).strip():
+        if Path(str(configured_model_folder)).exists():
+            model_folder = configured_model_folder
+        else:
+            logger.info(
+                "Configured squidly model folder %s does not exist; "
+                "falling back to squidly's packaged models/ directory.",
+                configured_model_folder,
+            )
+
     squidly_step = Squidly(
         sequence_col="Sequence",
         id_col="Entry",
@@ -196,6 +220,7 @@ def run_squidly(ctx, spec) -> pd.DataFrame:
         mean_var=opts.get("squidly_mean_var", None),
         num_residues=opts.get("squidly_num_residues", None),
         num_threads=opts.get("squidly_num_threads") or ctx.config.runtime.num_threads,
+        model_folder=model_folder,
     )
     df_squidly = squidly_step.execute(df)
 
@@ -243,7 +268,15 @@ def run_squidly(ctx, spec) -> pd.DataFrame:
 
 
 def run_chai(ctx, spec) -> pd.DataFrame:
-    """Port of Docking._run_chai."""
+    """Port of Docking._run_chai.
+
+    ``chai_lab.utils.paths`` resolves ``CHAI_DOWNLOADS_DIR`` at import time,
+    so ``configure_chai_runtime`` exports the shared-weights dir from
+    ``paths.chai_downloads_dir`` and applies the rdkit >= 2024.09
+    ``RefConformerGenerator.generate`` shim BEFORE the
+    ``enzymetk.dock_chai_step`` import below.
+    """
+    configure_chai_runtime(ctx.config.paths.chai_downloads_dir)
     from enzymetk.dock_chai_step import Chai
     from structurezyme.steps.save_step import Save
 
@@ -351,11 +384,18 @@ def run_boltz(ctx, spec) -> pd.DataFrame:
     return df_boltz
 
 
-def _together_skips_vina(mode: str, df: pd.DataFrame) -> bool:
-    """True when together-mode has any multi-substrate row (Vina can't co-dock)."""
-    if mode != "together":
-        return False
-    return any(len(iter_substrates(row)) > 1 for _, row in df.iterrows())
+def _together_multi_substrate_mask(mode: str, df: pd.DataFrame) -> pd.Series:
+    """Boolean mask of together-mode rows with >1 substrate.
+
+    Vina docks a single ligand, so multi-substrate rows (packed
+    ``substrate_smiles`` like ``s1.s2``) cannot be vina-docked. The skip
+    is PER-ROW: single-substrate rows in a mixed DataFrame still get
+    docked, and only the whole invocation is skipped when every row is
+    multi-substrate.
+    """
+    if mode != "together" or df is None or len(df) == 0:
+        return pd.Series(False, index=df.index if df is not None else None)
+    return df.apply(lambda row: len(iter_substrates(row)) > 1, axis=1)
 
 
 def run_vina(ctx, spec) -> pd.DataFrame:
@@ -371,15 +411,27 @@ def run_vina(ctx, spec) -> pd.DataFrame:
     out_dir = _docking_dir(ctx)
     df_boltz = _first_input(ctx, spec)
 
-    if _together_skips_vina(ctx.config.multi_substrate_mode, df_boltz):
+    # Per-row vina skip A (together mode): vina docks a single ligand, so
+    # multi-substrate rows are set aside here and rejoin the frame at the
+    # end with vina_dir = NA, exactly like the residue-less rows below.
+    # Single-substrate rows in a mixed DataFrame are still docked; only
+    # when EVERY row is multi-substrate is the whole invocation skipped.
+    multi_mask = _together_multi_substrate_mask(
+        ctx.config.multi_substrate_mode, df_boltz
+    )
+    df_multi = df_boltz[multi_mask].copy()
+    df_boltz = df_boltz[~multi_mask].copy()
+    if len(df_multi):
         log_boxed_note(
-            "Skipping vina docking (together-mode co-docking) for all rows; "
-            "using chai/boltz co-folded poses."
+            "Skipping vina docking (together-mode multi-substrate) for: "
+            + ", ".join(df_multi["Entry"].astype(str).tolist())
+            + ". These entries proceed with chai/boltz co-folded poses."
         )
-        df_boltz = df_boltz.copy()
-        df_boltz["vina_dir"] = pd.NA
-        df_boltz.to_pickle(out_dir / "vina.pkl")
-        return df_boltz
+    if len(df_boltz) == 0:
+        # Every row is multi-substrate -- vina does nothing at all.
+        df_multi["vina_dir"] = pd.NA
+        df_multi.to_pickle(out_dir / "vina.pkl")
+        return df_multi
 
     opts = _opts(ctx, "vina")
     num_threads = ctx.config.runtime.num_threads
@@ -412,6 +464,9 @@ def run_vina(ctx, spec) -> pd.DataFrame:
     if len(df_boltz) == 0:
         # Nobody has residues -- vina does nothing; every row passes through.
         df_skipped["vina_dir"] = pd.NA
+        if len(df_multi):
+            df_multi["vina_dir"] = pd.NA
+            df_skipped = pd.concat([df_skipped, df_multi], ignore_index=True)
         df_skipped.to_pickle(out_dir / "vina.pkl")
         return df_skipped
 
@@ -462,12 +517,18 @@ def run_vina(ctx, spec) -> pd.DataFrame:
         df_vina_combined.drop(columns=["vina_dir_missing"], inplace=True)
         df_vina = df_vina_combined.copy()
 
-    # Rejoin the residue-less rows (vina_dir = NaN) so the full enzyme set flows
-    # downstream. concat aligns on columns; skipped rows simply lack vina_dir.
+    # Rejoin the skipped rows (residue-less and/or together-mode
+    # multi-substrate, both with vina_dir = NA) so the full enzyme set
+    # flows downstream. concat aligns on columns; skipped rows simply
+    # lack vina values.
     if len(df_skipped):
         if "vina_dir" not in df_skipped.columns:
             df_skipped["vina_dir"] = pd.NA
         df_vina = pd.concat([df_vina, df_skipped], ignore_index=True)
+    if len(df_multi):
+        if "vina_dir" not in df_multi.columns:
+            df_multi["vina_dir"] = pd.NA
+        df_vina = pd.concat([df_vina, df_multi], ignore_index=True)
 
     df_vina.to_pickle(out_dir / "vina.pkl")
     return df_vina

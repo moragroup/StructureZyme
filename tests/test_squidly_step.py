@@ -97,6 +97,30 @@ def test_build_cli_args_all_flags():
     assert args[i + 1] == "0.2"
 
 
+# --- model_folder (--model-folder) wiring -----------------------------------
+
+
+def test_build_cli_args_model_folder_passed_through():
+    s = Squidly(model_folder="/weights/squidly")
+    args = s._build_cli_args()
+    i = args.index("--model-folder")
+    assert args[i + 1] == "/weights/squidly"
+
+
+def test_build_cli_args_model_folder_omitted_when_missing_or_blank():
+    for bad in (None, "", "   "):
+        s = Squidly(model_folder=bad)
+        assert "--model-folder" not in s._build_cli_args()
+
+
+def test_model_folder_accepts_path_and_normalizes_to_str():
+    from pathlib import Path as _Path
+    s = Squidly(model_folder=_Path("/weights/squidly"))
+    args = s._build_cli_args()
+    assert "--model-folder" in args
+    assert str(_Path("/weights/squidly")) in args
+
+
 def test_validate_input_missing_columns():
     s = Squidly()
     df = pd.DataFrame({"Entry": ["a"], "NotSequence": ["M"]})

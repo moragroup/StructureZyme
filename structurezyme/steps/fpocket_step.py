@@ -4,8 +4,9 @@ from pathlib import Path
 import logging
 import numpy as np
 from multiprocessing.dummy import Pool as ThreadPool
-import os
+import os 
 import subprocess
+import sys
 import shutil
 import uuid
 import re
@@ -269,7 +270,13 @@ class Fpocket(Step):
             logger.info(f"Running fpocket on {temp_pdb_path.name}")
             
             # fpocket command
-            fpocket_cmd = ["fpocket", "-f", str(temp_pdb_path)]
+            fpocket_exe = (
+                "fpocket"
+                if shutil.which("fpocket")
+                or not (Path(sys.executable).parent / "fpocket").is_file()
+                else str(Path(sys.executable).parent / "fpocket")
+            )
+            fpocket_cmd = [fpocket_exe, "-f", str(temp_pdb_path)]
 
             try:
                 r_arg = fpocket_r_from_smiles_via_composition(pdb_file_path, substrate_smiles)

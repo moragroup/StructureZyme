@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 from pathlib import Path
@@ -111,6 +112,7 @@ class Squidly(Step):
         num_threads: int = 1,
         dedup_by_sequence: bool = True,
         tmp_dir: Union[str, Path, None] = None,
+        model_folder: Union[str, Path, None] = None,
     ):
         self.sequence_col = sequence_col
         self.id_col = id_col
@@ -139,6 +141,50 @@ class Squidly(Step):
         self.num_threads = num_threads or 1
         self.dedup_by_sequence = dedup_by_sequence
         self.tmp_dir = Path(tmp_dir) if tmp_dir is not None else None
+        # Optional local weights dir forwarded as `--model-folder`; None/empty
+        # means squidly falls back to its packaged models/ directory.
+        self.model_folder = (
+            Path(model_folder)
+            if model_folder is not None and str(model_folder).strip() != ""
+            else None
+        )
+
+    def _seed_shared_esm_checkpoints(self) -> None:
+        """Symlink shared ESM2 backbone checkpoints into the torch hub cache.
+
+        ESM2's ``load_model`` resolves its backbone through torch hub, which
+        downloads ~5.3 GB per ``TORCH_HOME`` when the checkpoint is absent —
+        once per GPU node and per user. The shared Squidly install ships the
+        backbone next to the ensemble weights, in
+        ``<weights_dir>/../torch_home/hub/checkpoints/*.pt``. When that
+        directory exists, seed the active torch hub checkpoints dir with
+        symlinks to the shared files (never overwriting anything already
+        present, and tolerating concurrent seeding races).
+        """
+        if self.model_folder is None:
+            return
+        shared_dir = (
+            Path(self.model_folder).parent / "torch_home" / "hub" / "checkpoints"
+        )
+        if not shared_dir.is_dir():
+            return
+        target_dir = Path(
+            os.environ.get("TORCH_HOME") or (Path.home() / ".cache" / "torch")
+        ) / "hub" / "checkpoints"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for shared_pt in shared_dir.glob("*.pt"):
+            target_pt = target_dir / shared_pt.name
+            if target_pt.exists():
+                continue
+            try:
+                target_pt.symlink_to(shared_pt)
+            except FileExistsError:
+                continue
+        logger.info(
+            "Seeded shared ESM2 torch hub checkpoints from %s into %s",
+            shared_dir,
+            target_dir,
+        )
 
     def _build_cli_args(self) -> list[str]:
         """Build the `args` list forwarded to `enzymetk.ActiveSitePred`."""
@@ -155,6 +201,8 @@ class Squidly(Step):
             args.extend(["--mean-prob", str(self.mean_prob)])
         if self.mean_var is not None:
             args.extend(["--mean-var", str(self.mean_var)])
+        if self.model_folder is not None:
+            args.extend(["--model-folder", str(self.model_folder)])
         return args
 
     def _validate_input(self, df: pd.DataFrame) -> None:
@@ -202,6 +250,7 @@ class Squidly(Step):
                 "for install instructions."
             )
         self._validate_input(df)
+        self._seed_shared_esm_checkpoints()
 
         reps = self._build_representatives(df)
 

@@ -47,6 +47,6 @@ setup(name='structurezyme',
               'structurezyme = structurezyme.cli:main'
           ]
       },
-      install_requires=['pandas', 'numpy', 'tqdm', 'biopython', 'biotite', 'matplotlib', 'seaborn', 'rdkit', 'freesasa', 'enzymetk', 'docko', 'cuequivariance_torch', 'pydantic>=2', 'pyyaml', 'filelock'],
+      install_requires=['pandas', 'numpy', 'tqdm', 'biopython', 'biotite', 'matplotlib', 'seaborn', 'rdkit', 'freesasa', 'enzymetk', 'docko', 'cuequivariance_torch', 'pydantic>=2', 'pyyaml', 'filelock', 'openmm>=8.2'],
       python_requires=">=3.10",
       )

@@ -485,8 +485,8 @@ class LigandRMSD(Step):
                         logger.warning('More than 2 ligands were found matching the smile string.')
                         continue
 
-                    if len(filtered_ligands) == 0:
-                        logger.warning(f"No valid ligands found for entry {sub_dir.name}. Skipping.")
+                    if len(filtered_ligands) < 2:
+                        logger.warning(f"Expected 2 matching ligands in {pdb_file_path.name} for entry {sub_dir.name}, found {len(filtered_ligands)}. Skipping pair.")
                         continue
 
                     ligand1 = filtered_ligands[0]

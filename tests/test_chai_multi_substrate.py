@@ -44,6 +44,8 @@ def test_chai_receives_intact_dotjoined_smiles(tmp_path, monkeypatch):
         class config:
             class runtime:
                 num_threads = 1
+            class paths:
+                chai_downloads_dir = None
         def step_dir(self, name):
             d = tmp_path / name
             d.mkdir(parents=True, exist_ok=True)

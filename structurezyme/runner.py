@@ -11,6 +11,7 @@ from .paths import run_dir, RunLayout
 from .manifest import Manifest, StepRecord
 from .registry import STEPS, StepSpec, ordered_steps
 from .hashing import hash_obj, hash_files
+from .utils.chai_compat import configure_chai_downloads_dir
 from .utils.helpers import iter_substrates
 
 REQUIRED_INPUT_COLUMNS: dict[str, list[str]] = {
@@ -137,6 +138,8 @@ class Runner:
         # constructing the Runner.
         config.validate_paths()
         self.config = config
+        configure_chai_downloads_dir(
+            getattr(getattr(config, "paths", None), "chai_downloads_dir", None))
         self.layout = RunLayout(run_dir(config.paths.output_root,
                                         config.runtime.user,
                                         config.runtime.run_id))

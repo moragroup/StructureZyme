@@ -20,7 +20,9 @@ dependencies:
   - pytest  # test runner (needed to run the unit suite in tests/)
   - meeko==0.7.1  # provides mk_prepare_ligand.py for the Vina docking step
   - pip:
-    # NOTE: after creating this env, install the package itself with: pip install -e .
+    # NOTE: after creating this env, install chai_lab (without its stale
+    # torch<2.7 metadata cap) and the package itself with:
+    #   pip install --no-deps chai_lab==0.6.1 && pip install -e .
     #
     # PyTorch CUDA 12.8 wheels. This cluster's GPUs include NVIDIA RTX PRO 6000
     # Blackwell cards (compute capability sm_120), which require CUDA 12.8+.
@@ -46,7 +48,24 @@ dependencies:
     # Pinned to the patched fork off ArianeMora/docko@d3273dd (v0.1.4), living at
     # moragroup/docko branch fix/mk-prepare-ligand-no-conda-run (commit c596dee).
     - docko @ git+https://github.com/moragroup/docko.git@c596dee36c2f796a9ad03c3f5ce65e7e7c20490e
-    - chai_lab
+    # conda's openmm==8.3.1 ships PyPI dist-info in newer builds, and pinning
+    # openmm==8.3.1 here prevents pip (resolving docko's `OpenMM>=8.0.0`) from
+    # ever downgrading to OpenMM 8.1.1 (which lacks
+    # `Modeller._loadStandardHydrogenDefinitions` required by pdbfixer 1.12.0).
+    - openmm==8.3.1
+    # chai_lab==0.6.1 runtime dependencies (listed explicitly because chai_lab's
+    # wheel metadata declares `torch<2.7,>=2.3.1`, which conflicts with
+    # `torch==2.11.0+cu128` required on Blackwell sm_120 GPUs; install
+    # `pip install --no-deps chai_lab==0.6.1` right after `conda env create`).
+    - antipickle==0.2.0
+    - beartype>=0.18
+    - einops==0.8.0
+    - jaxtyping>=0.2.25
+    - modelcif==1.2
+    - pandas[aws,gcp,parquet]~=2.2
+    - pandera
+    - tmtools>=0.0.3
+    - typer-slim~=0.12
     - cuequivariance_torch==0.10.0
     # Upstream now forwards --mean_prob/--mean_var to the ensemble worker
     # (the bug that once required a personal fork; fixed on WRiegs/Squidly@main,

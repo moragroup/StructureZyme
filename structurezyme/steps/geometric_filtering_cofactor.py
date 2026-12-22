@@ -70,18 +70,59 @@ def as_mol(x):
     if isinstance(x, dict) and isinstance(x.get("mol"), Mol): return x["mol"]
     return None
 
+def strip_explicit_hydrogens(mol):
+    """Remove every hydrogen atom (any degree, incl. orphan degree-0 H).
+
+    FastRelaxed (Rosetta) PDBs carry explicit ligand hydrogens, and Rosetta
+    can emit orphan H atoms far from their parent; Chem.RemoveHs keeps
+    degree-0 hydrogens by default, so those survive into the heavy-atom
+    graph handed to AllChem.AssignBondOrdersFromTemplate and break the
+    match ("No matching found"). Dropping H atoms unconditionally by atomic
+    number guarantees a clean heavy-atom graph on both raw and FastRelaxed
+    PDBs. Returns None for None input.
+    """
+    if mol is None:
+        return None
+    rw = Chem.RWMol(mol)
+    for idx in reversed(range(rw.GetNumAtoms())):
+        if rw.GetAtomWithIdx(idx).GetAtomicNum() == 1:
+            rw.RemoveAtom(idx)
+    return rw.GetMol()
+
+
+def normalize_optional_smiles(value):
+    """None/NaN/pd.NA/empty-ish input -> None; otherwise stripped string.
+
+    pandas ``NaN``/``pd.NA`` pass ``is not None`` checks, and RDKit raises
+    an opaque boost "No registered converter ... from NoneType" TypeError
+    when they reach Chem.MolFromSmiles/MolFromSmarts. Normalizing first
+    keeps the whole-ligand fallbacks in control of the failure mode.
+    """
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    s = str(value).strip()
+    return s if s else None
+
+
 def assign_bond_orders_from_smiles(pdb_mol, ligand_smiles):
     """
     Transfer bond orders from SMILES to a PDB ligand. Ignore hydrogens and
     stereochemistry. Assign aromaticity based on SMILES. Keep 3D coordinates. 
     """
-    ref = Chem.MolFromSmiles(ligand_smiles)
+    if pdb_mol is None:
+        return None
+    ref = Chem.MolFromSmiles(ligand_smiles) if ligand_smiles else None
     if ref is None:
         return pdb_mol
 
     # Only heavy atoms
     ref0 = Chem.RemoveHs(ref)                
-    pdb0 = Chem.RemoveHs(Chem.Mol(pdb_mol), sanitize=False)  
+    pdb0 = strip_explicit_hydrogens(pdb_mol)
 
     # Kekulize template to transfer explicit single/double bonds
     ref0_kek = Chem.Mol(ref0)
@@ -157,8 +198,11 @@ def centroids_from_matches(mol: Chem.Mol, matches, confId: int = 0):
 
 def nearest_centroid_distance(A, B):
     """
-    Smallest pairwise distance between two centroid lists A and B (each list of (x,y,z)).
+    Smallest pairwise distance between two centroid lists A, B (each a list
+    of (x,y,z); None entries from failed centroid computations are ignored).
     """
+    A = [c for c in (A or []) if c is not None]
+    B = [c for c in (B or []) if c is not None]
     if not A or not B:
         return None
     A = np.array(A, float); B = np.array(B, float)
@@ -366,10 +410,10 @@ class GeneralGeometricFiltering(Step):
             entry_name = row['Entry']
             docked_structure_name = row['docked_structure']
             catalytic_residues = str(row['catalytic_residues'])
-            substrate_smiles = row['substrate_smiles']
-            cofactor_smiles = row['cofactor_smiles']
-            substrate_moiety = row['substrate_moiety']
-            cofactor_moiety = row['cofactor_moiety']
+            substrate_smiles = normalize_optional_smiles(row.get('substrate_smiles'))
+            cofactor_smiles = normalize_optional_smiles(row.get('cofactor_smiles'))
+            substrate_moiety = normalize_optional_smiles(row.get('substrate_moiety'))
+            cofactor_moiety = normalize_optional_smiles(row.get('cofactor_moiety'))
             tool = row['tool']
             row_result = {}
 
@@ -379,11 +423,21 @@ class GeneralGeometricFiltering(Step):
                 'distance_cofactor_to_catalytic_residues': None, 
                 'distance_ligand_to_closest_nuc': None,
             }
+            cofactor_centroid = None
             try: 
                 # Load full PDB structure
                 pdb_file = self.preparedfiles_dir / f"{docked_structure_name}.pdb"
                 pdb_file = Path(pdb_file)
                 logger.info(f"Processing PDB file: {pdb_file.name}")
+
+                if substrate_smiles is None:
+                    logger.warning(
+                        f"Skipping {entry_name}: empty substrate SMILES; "
+                        f"cannot identify the ligand."
+                    )
+                    row_result.update(default_result)
+                    results.append(row_result)
+                    continue
 
                 # Extract chain IDs of ligands
                 chain_ids = get_hetatm_chain_ids(pdb_file)
@@ -400,35 +454,46 @@ class GeneralGeometricFiltering(Step):
                 ligand_mol = assign_bond_orders_from_smiles(ligand_mol, substrate_smiles)
                 ligand_mol  = ensure_3d(ligand_mol)
 
-                # Find ligand substructure match with moiety of interest
-                ligand_match = find_substructure_matches(ligand_mol, substrate_moiety)
-
-                # Calculate ligand-moiety centroid
-                ligand_centroid = centroids_from_matches(ligand_mol, ligand_match)
+                # Find ligand substructure match with moiety of interest; a
+                # missing moiety falls back to the whole-ligand centroid.
+                if substrate_moiety is not None:
+                    ligand_match = find_substructure_matches(ligand_mol, substrate_moiety)
+                    ligand_centroid = centroids_from_matches(ligand_mol, ligand_match)
+                else:
+                    logger.warning(
+                        f"No substrate moiety given for {entry_name}; using "
+                        f"whole-ligand centroid."
+                    )
+                    ligand_centroid = []
 
                 if not ligand_centroid:
                     # optional fallback: whole-ligand centroid
                     logger.warning(f"Ligand-substructure centroid calculation unsuccessfull. Use whole-ligand centroid instead.")
-                    ligand_centroid = centroids_from_matches(ligand_mol, tuple(range(ligand_mol.GetNumAtoms())))
+                    ligand_centroid = centroids_from_matches(ligand_mol, tuple(range(ligand_mol.GetNumAtoms())) if ligand_mol else ())
 
 
                 # --- Distance between ligand and cofactor ---
                 # Get cofactor mol object and assign correct bond order based on smiles
-                if 'cofactor_smiles' in df.columns and cofactor_smiles is not None and tool != 'vina':              
+                if cofactor_smiles is not None and tool != 'vina':              
                     cofactor_candidate = closest_ligands_by_element_composition(ligands, cofactor_smiles, top_k=1)
-                    cofactor_mol = as_mol(cofactor_candidate[0]) if cofactor_candidate else None
                     cofactor_mol = as_mol(cofactor_candidate[0]) if cofactor_candidate else None
                     cofactor_mol = assign_bond_orders_from_smiles(cofactor_mol, cofactor_smiles)
                     cofactor_mol = ensure_3d(cofactor_mol)
 
-                    # Find cofactor substructure match with moiety of interest
-                    cofactor_match = find_substructure_matches(cofactor_mol, cofactor_moiety)
-
-                    # Calculate cofactor-moiety centroid
-                    cofactor_centroid = centroids_from_matches(cofactor_mol, cofactor_match)
+                    # Find cofactor substructure match with moiety of interest;
+                    # a missing moiety falls back to the whole-cofactor centroid.
+                    if cofactor_moiety is not None:
+                        cofactor_match = find_substructure_matches(cofactor_mol, cofactor_moiety)
+                        cofactor_centroid = centroids_from_matches(cofactor_mol, cofactor_match)
+                    else:
+                        logger.warning(
+                            f"No cofactor moiety given for {entry_name}; using "
+                            f"whole-cofactor centroid."
+                        )
+                        cofactor_centroid = []
                     if not cofactor_centroid:
                         logger.warning(f"Cofactor-substructure centroid calculation unsuccessfull. Use whole-cofactor centroid instead.")
-                        cofactor_centroid = centroids_from_matches(cofactor_mol, tuple(range(cofactor_mol.GetNumAtoms())))
+                        cofactor_centroid = centroids_from_matches(cofactor_mol, tuple(range(cofactor_mol.GetNumAtoms())) if cofactor_mol else ())
 
                     # Minimum distance between centroids
                     ligand_cofactor_distance = nearest_centroid_distance(ligand_centroid, cofactor_centroid)
@@ -461,11 +526,12 @@ class GeneralGeometricFiltering(Step):
 
 
                 # ---Distance between sequidly predicted residues and cofactor moiety
-                squidly_distance = find_min_distance_per_squidly(cofactor_centroid, filtered_squidly_atom_coords)
-                # store distances in a dictionary
-                if squidly_distance:
-                    squidly_dist_dict = {res_name: match_info['distance'] for res_name, match_info in squidly_distance.items()}
-                    row_result['distance_cofactor_to_catalytic_residues'] = squidly_dist_dict
+                if cofactor_centroid:
+                    squidly_distance = find_min_distance_per_squidly(cofactor_centroid, filtered_squidly_atom_coords)
+                    # store distances in a dictionary
+                    if squidly_distance:
+                        squidly_dist_dict = {res_name: match_info['distance'] for res_name, match_info in squidly_distance.items()}
+                        row_result['distance_cofactor_to_catalytic_residues'] = squidly_dist_dict
 
 
                 # --- Find closest nucleophile overall

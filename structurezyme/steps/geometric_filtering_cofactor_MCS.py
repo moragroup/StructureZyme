@@ -54,18 +54,59 @@ atom_selection = {
 }
 
 
+def strip_explicit_hydrogens(mol):
+    """Remove every hydrogen atom (any degree, incl. orphan degree-0 H).
+
+    FastRelaxed (Rosetta) PDBs carry explicit ligand hydrogens, and Rosetta
+    can emit orphan H atoms far from their parent; Chem.RemoveHs keeps
+    degree-0 hydrogens by default, so those survive into the heavy-atom
+    graph handed to AllChem.AssignBondOrdersFromTemplate and break the
+    match ("No matching found"). Dropping H atoms unconditionally by atomic
+    number guarantees a clean heavy-atom graph on both raw and FastRelaxed
+    PDBs. Returns None for None input.
+    """
+    if mol is None:
+        return None
+    rw = Chem.RWMol(mol)
+    for idx in reversed(range(rw.GetNumAtoms())):
+        if rw.GetAtomWithIdx(idx).GetAtomicNum() == 1:
+            rw.RemoveAtom(idx)
+    return rw.GetMol()
+
+
+def normalize_optional_smiles(value):
+    """None/NaN/pd.NA/empty-ish input -> None; otherwise stripped string.
+
+    pandas ``NaN``/``pd.NA`` pass ``is not None`` checks, and RDKit raises
+    an opaque boost "No registered converter ... from NoneType" TypeError
+    when they reach Chem.MolFromSmiles/MolFromSmarts. Normalizing first
+    keeps the moiety/cofactor fallbacks in control of the failure mode.
+    """
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    s = str(value).strip()
+    return s if s else None
+
+
 def assign_bond_orders_from_smiles(pdb_mol, ligand_smiles):
     """
     Transfer bond orders from SMILES to a PDB ligand. Ignore hydrogens and
     stereochemistry. Assign aromaticity based on SMILES. Keep 3D coordinates. 
     """
-    ref = Chem.MolFromSmiles(ligand_smiles)
+    if pdb_mol is None:
+        return None
+    ref = Chem.MolFromSmiles(ligand_smiles) if ligand_smiles else None
     if ref is None:
         return pdb_mol
 
     # Only heavy atoms
     ref0 = Chem.RemoveHs(ref)                
-    pdb0 = Chem.RemoveHs(Chem.Mol(pdb_mol), sanitize=False)  
+    pdb0 = strip_explicit_hydrogens(pdb_mol)
 
     # Kekulize template to transfer explicit single/double bonds
     ref0_kek = Chem.Mol(ref0)
@@ -176,8 +217,23 @@ def moiety_centroid_with_fallbacks(
     use_chirality: bool = False):
     """
     1) strict substructure → 2) tolerant substructure → 3) MCS → 4) whole-ligand.
+    A None/empty moiety (missing column value) skips 1-3 and falls back to the
+    whole-ligand heavy-atom centroid directly.
     Returns (centroids_list, method_label, used_indices_list).
     """
+    if mol is None:
+        logger.warning(f"No ligand mol for {ligand_or_cofactor}; no centroid.")
+        return [None], "whole_ligand", []
+
+    moiety_smiles = normalize_optional_smiles(moiety_smiles)
+    if moiety_smiles is None:
+        all_idx = tuple(range(mol.GetNumAtoms()))
+        logger.warning(
+            f"No moiety given for {ligand_or_cofactor}; using whole-molecule "
+            f"centroid."
+        )
+        return centroids_from_matches(mol, all_idx), "whole_ligand", list(all_idx)
+
     # 1–2) strict then tolerant (your updated function handles both)
     try:
         matches = find_substructure_matches(
@@ -239,8 +295,11 @@ def centroids_from_matches(mol: Chem.Mol, matches, confId: int = 0):
 
 def nearest_centroid_distance(A, B):
     """
-    Smallest pairwise distance between two centroid lists A and B (each list of (x,y,z)).
+    Smallest pairwise distance between two centroid lists A, B (each a list
+    of (x,y,z); None entries from failed centroid computations are ignored).
     """
+    A = [c for c in (A or []) if c is not None]
+    B = [c for c in (B or []) if c is not None]
     if not A or not B:
         return None
     A = np.array(A, float); B = np.array(B, float)
@@ -457,10 +516,11 @@ class GeneralGeometricFiltering(Step):
         for _, row in df.iterrows():
             entry_name = row['Entry']
             docked_structure_name = row['docked_structure']
-            substrate_smiles = row['substrate_smiles']
-            cofactor_smiles = row['cofactor_smiles']
-            substrate_moiety = row['substrate_moiety']
-            cofactor_moiety = row['cofactor_moiety']
+            substrate_smiles = normalize_optional_smiles(row.get('substrate_smiles'))
+            cofactor_smiles = normalize_optional_smiles(
+                row.get('cofactor_smiles') if 'cofactor_smiles' in row else None)
+            substrate_moiety = normalize_optional_smiles(row.get('substrate_moiety'))
+            cofactor_moiety = normalize_optional_smiles(row.get('cofactor_moiety'))
             tool = row['tool']
             row_result = {}
 
@@ -481,6 +541,15 @@ class GeneralGeometricFiltering(Step):
 
             def _analyze(sub_smiles, sub_moiety):
                 r = {}
+                sub_smiles = normalize_optional_smiles(sub_smiles)
+                sub_moiety = normalize_optional_smiles(sub_moiety)
+                if sub_smiles is None:
+                    logger.warning(
+                        f"Skipping {entry_name}: empty substrate SMILES; "
+                        f"cannot identify the ligand."
+                    )
+                    r.update(default_result)
+                    return r
                 try:
                     chain_ids = get_hetatm_chain_ids(pdb_file)
                     ligands = [extract_chain_as_rdkit_mol(pdb_file, cid, sanitize=False)
@@ -495,8 +564,7 @@ class GeneralGeometricFiltering(Step):
                         grow_mcs_by_one_bond=True, use_chirality=False)
                     r["ligand_moiety_method"] = lig_method
 
-                    if ('cofactor_smiles' in df.columns and cofactor_smiles is not None
-                            and tool != 'vina'):
+                    if (cofactor_smiles is not None and tool != 'vina'):
                         cofactor_candidate = closest_ligands_by_element_composition(
                             ligands, cofactor_smiles, top_k=1)
                         cofactor_mol = as_mol(cofactor_candidate[0]) if cofactor_candidate else None

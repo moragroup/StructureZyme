@@ -230,6 +230,39 @@ def _apply_relaxed_paths(
     return out
 
 
+def _count_params_heavy_atoms(params_path: Path) -> int | None:
+    """Count real (non-virtual, non-H) atoms in a Rosetta .params file.
+
+    Skips both hydrogens (atom name starts with 'H') and virtual atoms
+    (Rosetta type field == 'VIRT'). The virtual-atom skip matters for
+    ligands padded up to 3 total atoms via _write_padded_mol_file in
+    ligand_params.py -- e.g. a [Cu+2] params has 1 real Cu plus 2 VIRT
+    X1/X2 padding atoms. Without this filter the params heavy count (3)
+    would not match the pose PDB heavy count (1), causing the
+    chain-assignment loop in _prepare_pdb_for_pose to reject the row.
+
+    Params file ATOM line format:
+      ATOM <name> <rosetta_type> <mm_type> <charge>
+    """
+    if params_path is None:
+        return None
+    n = 0
+    for line in Path(params_path).read_text().splitlines():
+        if not line.startswith("ATOM"):
+            continue
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        atom_name = parts[1]
+        rosetta_type = parts[2]
+        if atom_name.startswith("H"):
+            continue
+        if rosetta_type == "VIRT":
+            continue
+        n += 1
+    return n
+
+
 class FastRelax(Step):
     """Rosetta FastRelax step: relax the top-K docked poses per engine.
 
@@ -311,6 +344,15 @@ class FastRelax(Step):
         """Walk `df`, assign a unique 3-letter code per unique SMILES,
         and generate a `.params` file for each.
 
+        Multi-substrate rows (together mode) pack several SMILES into
+        ``substrate_smiles`` joined by ``.`` (the separator
+        ``iter_substrates`` expands); each substrate is unpacked and
+        registered individually (X01, X02, ...). A cofactor whose SMILES
+        duplicates one of that row's substrates (Boltz together-mode
+        co-docking writes substrate #1 into ``cofactor_smiles``) is NOT
+        given its own code: it reuses the substrate's resname so the pose
+        chains match a single params file.
+
         Populates `self._substrate_resnames`, `self._cofactor_resnames`,
         and `self._ligand_params`. Missing substrate SMILES on any row
         is a hard error (FastRelax cannot run without a substrate).
@@ -335,34 +377,53 @@ class FastRelax(Step):
                 f"{substrate_col!r}; DataFrame columns are {list(df.columns)}"
             )
 
-        # Substrate: hard-required per row.
+        # Substrate: hard-required per row. Together-mode rows pack several
+        # SMILES ("s1.s2"); register each fragment separately so every
+        # ligand chain in the pose gets its own params file.
         for idx, smi in enumerate(df[substrate_col].tolist()):
-            if smi is None or (isinstance(smi, str) and not smi.strip()):
+            if smi is None or (isinstance(smi, float) and pd.isna(smi)) or (
+                isinstance(smi, str) and not smi.strip()
+            ):
                 raise ValueError(
                     f"FastRelax row {idx} has empty/None substrate SMILES "
                     f"in column {substrate_col!r}; substrate is required"
                 )
-            canon = canonical_smiles(smi)
-            if canon in self._substrate_resnames:
-                continue
-            # 'X' prefix avoids collision with Rosetta's built-in
-            # non-canonical amino acid codes (A/B/C/G/M/S/U/V families).
-            resname = _assign_resname("X", len(self._substrate_resnames) + 1)
-            self._substrate_resnames[canon] = resname
-            self._ligand_params[canon] = generate_ligand_params(
-                smiles=smi, resname=resname, cache_dir=params_dir,
-            )
-            logger.info(
-                "FastRelax registered substrate %s -> %s", canon, resname,
-            )
+            for part in [p for p in str(smi).split(".") if p]:
+                canon = canonical_smiles(part)
+                if canon in self._substrate_resnames:
+                    continue
+                # 'X' prefix avoids collision with Rosetta's built-in
+                # non-canonical amino acid codes (A/B/C/G/M/S/U/V families).
+                resname = _assign_resname("X", len(self._substrate_resnames) + 1)
+                self._substrate_resnames[canon] = resname
+                self._ligand_params[canon] = generate_ligand_params(
+                    smiles=part, resname=resname, cache_dir=params_dir,
+                )
+                logger.info(
+                    "FastRelax registered substrate %s -> %s", canon, resname,
+                )
 
         # Cofactor: optional. Missing column or empty entries are fine.
         if cofactor_col in df.columns:
             for smi in df[cofactor_col].tolist():
-                if smi is None or (isinstance(smi, str) and not smi.strip()):
+                if smi is None or (isinstance(smi, float) and pd.isna(smi)) or (
+                    isinstance(smi, str) and not smi.strip()
+                ):
                     continue
                 canon = canonical_smiles(smi)
                 if canon in self._cofactor_resnames:
+                    continue
+                if canon in self._substrate_resnames:
+                    # Boltz together-mode co-docking places substrate #1 into
+                    # cofactor_smiles; both represent the same molecule, so
+                    # reuse the substrate's X-code instead of minting a Z-code
+                    # that no pose chain would ever match.
+                    self._cofactor_resnames[canon] = self._substrate_resnames[canon]
+                    logger.info(
+                        "FastRelax cofactor %s matches a registered substrate; "
+                        "reusing resname %s",
+                        canon, self._substrate_resnames[canon],
+                    )
                     continue
                 # 'Z' prefix avoids collision with Rosetta's built-in
                 # non-canonical amino acid codes (see substrate note above).
@@ -375,6 +436,62 @@ class FastRelax(Step):
                     "FastRelax registered cofactor %s -> %s", canon, resname,
                 )
 
+    def _expected_ligands(
+        self,
+        substrate_smiles: str | None,
+        cofactor_smiles: str | None,
+    ) -> list[tuple[str, str]]:
+        """Ordered `[(resname, canonical_smiles)]` for the row's ligands.
+
+        Packed multi-substrate `substrate_smiles` (together mode, fragments
+        joined by `.` — the same packing `iter_substrates` expands) is
+        unpacked into individual canonical SMILES. Duplicate SMILES (two
+        copies of one substrate, or a Boltz together-mode cofactor that IS
+        substrate #1) collapse to a single entry whose resname is reused by
+        every matching pose chain.
+        """
+        def _clean_smi(val) -> str | None:
+            if val is None:
+                return None
+            try:
+                if pd.isna(val):
+                    return None
+            except (TypeError, ValueError):
+                pass
+            s = str(val).strip()
+            return s or None
+
+        sub_clean = _clean_smi(substrate_smiles)
+        cof_clean = _clean_smi(cofactor_smiles)
+
+        expected: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        if sub_clean:
+            for part in [p for p in sub_clean.split(".") if p]:
+                canon = canonical_smiles(part)
+                if canon in seen:
+                    continue
+                seen.add(canon)
+                if canon not in self._substrate_resnames:
+                    raise RuntimeError(
+                        f"FastRelax: substrate SMILES {canon!r} was not "
+                        f"registered; cannot map pose ligand chains."
+                    )
+                expected.append((self._substrate_resnames[canon], canon))
+        if cof_clean:
+            canon = canonical_smiles(cof_clean)
+            if canon not in seen:
+                seen.add(canon)
+                resname = self._cofactor_resnames.get(canon) or \
+                    self._substrate_resnames.get(canon)
+                if resname is None:
+                    raise RuntimeError(
+                        f"FastRelax: cofactor SMILES {canon!r} was not "
+                        f"registered; cannot map pose ligand chains."
+                    )
+                expected.append((resname, canon))
+        return expected
+
     def _prepare_pdb_for_pose(
         self,
         pdb_path: str | Path,
@@ -385,18 +502,26 @@ class FastRelax(Step):
         assigned in `_register_ligands`, and drop the result next to
         the original with a `.for_pose.pdb` suffix.
 
+        `substrate_smiles` may be a packed multi-substrate string
+        ("s1.s2"); it is unpacked so every HETATM ligand chain is matched
+        against the row's full expected ligand list (two distinct ligands,
+        two copies of one ligand, or ligand + cofactor all work).
+
         Returns `(prepared_pdb_path, substrate_resname, cofactor_resname)`.
         A resname is `None` if the corresponding SMILES was
-        `None`/empty or if no matching HETATM chain was found.
+        `None`/empty or if no matching HETATM chain was found. The
+        substrate resname returned is that of the row's FIRST substrate
+        (the ligand_focused selector's anchor).
 
         Chain-to-ligand assignment: for each HETATM chain in the PDB,
         count non-H atoms and match against the expected heavy-atom
-        count of substrate and cofactor. Ties are unusual (substrate
-        and cofactor with identical heavy-atom counts) but if they
-        happen we skip the ambiguous rename and log a warning.
+        counts of the registered ligands. When several DISTINCT ligands
+        share the same heavy-atom count, chains are assigned
+        deterministically in chain order (with a clear warning) -- that
+        case cannot be resolved by atom counts alone.
 
         Raises `RuntimeError` if the input PDB has HETATM chains that
-        don't match either registered ligand -- silently letting them
+        don't match any registered ligand -- silently letting them
         through would recreate the original bug (they'd fall back to
         pdb_LIG's 29-atom template).
         """
@@ -404,86 +529,70 @@ class FastRelax(Step):
         pdb_text = pdb_path.read_text()
         chain_counts = _count_ligand_heavy_atoms_by_chain(pdb_text)
 
-        sub_canon = canonical_smiles(substrate_smiles) if substrate_smiles else None
-        cof_canon = canonical_smiles(cofactor_smiles) if cofactor_smiles else None
+        expected = self._expected_ligands(substrate_smiles, cofactor_smiles)
+        sub_resname = expected[0][0] if expected else None
+        cof_resname = None
+        cof_clean = None
+        if cofactor_smiles is not None:
+            try:
+                is_na = bool(pd.isna(cofactor_smiles))
+            except (TypeError, ValueError):
+                is_na = False
+            if not is_na:
+                cof_clean = str(cofactor_smiles).strip() or None
+        if cof_clean:
+            cof_canon = canonical_smiles(cof_clean)
+            cof_resname = self._cofactor_resnames.get(cof_canon) or \
+                self._substrate_resnames.get(cof_canon)
 
-        sub_resname = self._substrate_resnames.get(sub_canon) if sub_canon else None
-        cof_resname = self._cofactor_resnames.get(cof_canon) if cof_canon else None
-
-        sub_expected = (
-            self._ligand_params[sub_canon].params_path if sub_canon else None
-        )
-        cof_expected = (
-            self._ligand_params[cof_canon].params_path if cof_canon else None
-        )
-
-        def _params_heavy(params_path: Path | None) -> int | None:
-            """Count real (non-virtual, non-H) atoms in a Rosetta .params file.
-
-            Skips both hydrogens (atom name starts with 'H') and virtual
-            atoms (Rosetta type field == 'VIRT'). The virtual-atom skip
-            matters for ligands padded up to 3 total atoms via
-            _write_padded_mol_file in ligand_params.py -- e.g. a [Cu+2]
-            params has 1 real Cu plus 2 VIRT X1/X2 padding atoms. Without
-            this filter the params heavy count (3) would not match the
-            pose PDB heavy count (1), causing the chain-assignment loop
-            below to reject the row.
-
-            Params file ATOM line format:
-              ATOM <name> <rosetta_type> <mm_type> <charge>
-            """
-            if params_path is None:
-                return None
-            n = 0
-            for line in params_path.read_text().splitlines():
-                if not line.startswith("ATOM"):
-                    continue
-                parts = line.split()
-                if len(parts) < 3:
-                    continue
-                atom_name = parts[1]
-                rosetta_type = parts[2]
-                if atom_name.startswith("H"):
-                    continue
-                if rosetta_type == "VIRT":
-                    continue
-                n += 1
-            return n
-
-        sub_target = _params_heavy(sub_expected)
-        cof_target = _params_heavy(cof_expected)
+        entries_by_count: dict[int, list[tuple[str, str, Path]]] = {}
+        for resname, canon in expected:
+            params_path = self._ligand_params[canon].params_path
+            count = _count_params_heavy_atoms(params_path)
+            if count is None:
+                continue
+            entries_by_count.setdefault(count, []).append(
+                (resname, canon, params_path)
+            )
 
         # For each chain, record BOTH the target resname AND the SMILES
         # + reference conformer PDB we'll use to remap atom names.
         chain_to_resname: dict[str, str] = {}
         chain_to_ligand: dict[str, tuple[str, Path]] = {}
-        for chain, count in chain_counts.items():
-            hits = []
-            if sub_target is not None and count == sub_target and sub_resname:
-                hits.append(("substrate", sub_resname, sub_canon, sub_expected))
-            if cof_target is not None and count == cof_target and cof_resname:
-                hits.append(("cofactor", cof_resname, cof_canon, cof_expected))
-            if len(hits) == 1:
-                _, name, canon, params_p = hits[0]
-                chain_to_resname[chain] = name
-                # Reference conformer PDB sits next to the .params file
-                # under the same content-addressable cache dir.
-                ref_pdb = self._ligand_params[canon].conformer_pdb_paths[0]
-                chain_to_ligand[chain] = (canon, ref_pdb)
-            elif len(hits) > 1:
-                logger.warning(
-                    "FastRelax: chain %s has %d heavy atoms matching both "
-                    "substrate (%s) and cofactor (%s); skipping rename",
-                    chain, count, sub_resname, cof_resname,
-                )
-            else:
+        next_slot: dict[int, int] = {}
+        for chain in sorted(chain_counts):
+            count = chain_counts[chain]
+            entries = entries_by_count.get(count)
+            if not entries:
                 raise RuntimeError(
                     f"FastRelax: {pdb_path} chain {chain} has {count} heavy "
-                    f"atoms, matching neither substrate ({sub_target}) nor "
-                    f"cofactor ({cof_target}). Cannot safely assign a "
-                    f"3-letter code -- Rosetta would fall back to the "
-                    f"generic 29-atom LIG template and corrupt the ligand."
+                    f"atoms, matching none of the registered ligands "
+                    f"(expected heavy-atom counts: "
+                    f"{ {c: sorted({e[0] for e in v}) for c, v in sorted(entries_by_count.items())} }). "
+                    f"Cannot safely assign a 3-letter code -- Rosetta would "
+                    f"fall back to the generic 29-atom LIG template and "
+                    f"corrupt the ligand."
                 )
+            distinct_resnames = {e[0] for e in entries}
+            if len(distinct_resnames) == 1:
+                resname, canon, params_p = entries[0]
+            else:
+                slot = next_slot.get(count, 0)
+                resname, canon, params_p = sorted(entries)[slot % len(entries)]
+                next_slot[count] = slot + 1
+                logger.warning(
+                    "FastRelax: %d distinct registered ligands share the "
+                    "heavy-atom count %d (%s); assigning chain %s to %s "
+                    "deterministically by chain order -- verify this pose "
+                    "manually",
+                    len(distinct_resnames), count,
+                    sorted(distinct_resnames), chain, resname,
+                )
+            chain_to_resname[chain] = resname
+            # Reference conformer PDB sits next to the .params file
+            # under the same content-addressable cache dir.
+            ref_pdb = self._ligand_params[canon].conformer_pdb_paths[0]
+            chain_to_ligand[chain] = (canon, ref_pdb)
 
         # First rewrite resnames, then per chain rewrite atom names to
         # match the .params template. Order matters: atom-name remap

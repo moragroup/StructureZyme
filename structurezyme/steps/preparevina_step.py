@@ -179,8 +179,21 @@ class PrepareVina(Step):
             vina_path_str = str(vina_path_val) if pd.notna(vina_path_val) else ""
             ligand_name_str = str(ligand_name_val).strip() if pd.notna(ligand_name_val) else ""
 
+            # Empty/missing vina path (skipped or failed docking) must not
+            # become Path("") == Path("."): Path(".") always exists and its
+            # stem is "", which used to probe "<parent>/.-<ligand>.pdb" and
+            # log "Error processing .". Skip such rows cleanly instead.
+            if not vina_path_str.strip():
+                logger.info(
+                    "Skipping row %s: no vina structure path in column %r "
+                    "(vina docking was skipped or failed for this row)",
+                    idx, self.vina_dir,
+                )
+                results.append(None)
+                continue
+
             vina_path = Path(vina_path_str)
-            if not vina_path.exists():
+            if not vina_path.exists() or vina_path.is_dir():
                 logger.warning(f"Vina path not found: {vina_path}")
                 results.append(None)
                 continue
