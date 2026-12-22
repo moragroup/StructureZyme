@@ -27,7 +27,7 @@ Owner: Luca Herrmann (lherrmann)
 - Building your own: `conda env create -f environment.yml`, then
   `pip install --no-deps chai_lab==0.6.1 && pip install -e .`
 - Full test suite:
-  `/mnt/storage01/home/lherrmann/envs/structurezyme/bin/python -m pytest -q tests/ tools/test_pipeline.py`
+  `/mnt/labs/data/mora/software/structurezyme-0.1.0/env/bin/python -m pytest -q tests/ tools/test_pipeline.py`
   (in an activated env, `python -m pytest -q tests/ tools/test_pipeline.py`)
 
 ## Shared tools and models this project uses

@@ -128,40 +128,25 @@ Collected on the checkout at `/mnt/storage01/home/lherrmann/StructureZyme`
   job-scoped `TMPDIR` + `trap`, scratch caches, shared env defaults, and
   `structurezyme run --config ... --host ...`.
 
-Full suite (2026-12-22, fresh run):
+Full suite (2026-12-22, shared Mora Lab env):
 
 ```
-mkdir -p /scratch/lherrmann/tmp && TMPDIR=/scratch/lherrmann/tmp \
-  TEMP=/scratch/lherrmann/tmp TMP=/scratch/lherrmann/tmp \
-  /mnt/storage01/home/lherrmann/envs/structurezyme/bin/python \
+mkdir -p /scratch/${USER}/tmp && TMPDIR=/scratch/${USER}/tmp \
+  TEMP=/scratch/${USER}/tmp TMP=/scratch/${USER}/tmp \
+  /mnt/labs/data/mora/software/structurezyme-0.1.0/env/bin/python \
   -m pytest -q tests/ tools/test_pipeline.py
-→ 374 passed, 4 skipped, 0 failed
+→ 388 passed, 3 skipped, 0 failed
 ```
 
-The 4 skips are the legitimate environment-gated ones: one openmm/pdbfixer
-compat check skipped because this dev env still runs the legacy openmm 8.1.1
-(a fresh rebuild from `environment.yml` resolves it), one PLACER real-run
-gate (`PLACER_SMOKE=1` + GPU + PLACER install), and two squidly step gates
-(weights present but no CUDA GPU on the CPU node). The count includes the
-new Wave-2 unit tests: submit rendering (`--gpu-type` default/custom/empty,
-scratch `TMPDIR` + `trap`, `STRUCTUREZYME_ENV`, non-`/tmp` temp dir),
-`${USER}` expansion in config/hosts, `chai_downloads_dir` wiring, and the
-de-`/tmp`'d `tools/test_pipeline.py`.
+The 3 skips on the CPU login node are the live-GPU smoke gates (`PLACER_SMOKE=1`
+for PLACER and CUDA presence for the two live Squidly inference smokes).
 
----
-
-## Remaining actions for the owner
-
-- **Branch disposition**: `chore/lab-handoff` is ready to push and merge into
-  `main` via PR (or fast-forward merge) once approved. Not done automatically.
-- **GPU re-validation (optional)**: the sbatch scaffolds and the submit
-  template changed on paper only — the unit suite and the rendered-script
-  inspection cover them, but one fresh GPU smoke run
-  (`sbatch tools/smoke/run_phase_c_smoke.sbatch`) against the shared env
-  would confirm the new headers end-to-end.
-- The old "delete the stale CamelCase checkout / old `filterzyme` env"
-  cleanup suggestion predates this handoff: the CamelCase checkout at
-  `/mnt/storage01/home/lherrmann/StructureZyme` is the one carrying the
-  `chore/lab-handoff` work. Confirm the checkout situation yourself before
-  deleting anything; only the old conda env (`~/envs/filterzyme`) may still
-  be worth removing if present.
+Full-DAG GPU smoke validation (2026-12-22, Slurm job `357765` on `gpu02`,
+`NVIDIA RTX PRO 6000 Blackwell`, via `tools/smoke/run_full_dag_smoke.sbatch`
+against `/mnt/labs/data/mora/software/structurezyme-0.1.0/env`):
+- All 15 pipeline steps (`squidly`, `chai`, `boltz`, `vina`, `docking_metrics`,
+  `prepare_files`, `fastrelax`, `superimpose`, `protein_rmsd`, `ligand_rmsd`,
+  `geometric_filter`, `fpocket`, `ligand_sasa`, `plip`, `placer`) completed with
+  `status: OK` in `14m30s` (`ExitCode 0:0`), producing
+  `structural_features_final.pkl` (`1 × 122`) and passing all artifact and
+  `HETATM` ligand checks (`SMOKE RESULT: PASS`).
